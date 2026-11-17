@@ -17,6 +17,7 @@
   edit-session.json    PowerPointで編集中のときだけ存在する(edit.py)
   layers/, assets/     図形単位レイヤー(layer.py)
   revisions/           履歴(history.py)
+  scripts.json         発表原稿(scripts.py)
 """
 from __future__ import annotations
 
@@ -93,6 +94,13 @@ class Project:
         _write(root / "branches.json", {"branches": [{"name": "main", "color": COLORS[0], "nodes": [n["id"] for n in nodes]}]})
         from .history import History
 
+        from .scripts import Scripts, notes_by_slide
+
+        sc = Scripts(root)  # 元の資料のノートを共通の原稿として取り込む
+        for sid, text in notes_by_slide(pkg).items():
+            if text.strip():
+                sc.set(sid, "*", text)
+        sc.save()
         History(root).commit("プロジェクトを作成（%s）" % Path(pptx).name)
         return cls(root)
 
@@ -372,11 +380,17 @@ class Project:
     def delete_branch(self, name: str) -> None:
         self.branch(name)
         self.branches = [b for b in self.branches if b["name"] != name]
+        sc = self.scripts()
+        sc.drop(branch=name)
+        sc.save()
 
     def rename_branch(self, name: str, new: str) -> None:
         if any(b["name"] == new for b in self.branches):
             raise ProjectError("同名のBranchがあります: %s" % new)
         self._transaction(lambda: self.branch(name).__setitem__("name", new))
+        sc = self.scripts()
+        sc.rename_branch(name, new)
+        sc.save()
 
     def set_branch_nodes(self, name: str, nodes: list[str]) -> None:
         self._transaction(lambda: self.branch(name).__setitem__("nodes", list(nodes)))
@@ -545,6 +559,9 @@ class Project:
             new_slide = next(i for i, src in report.duplicated_slides if src == slide_id)
             if slide_id in self.descriptions:
                 self.descriptions[new_slide] = self.descriptions[slide_id]
+            sc = self.scripts()
+            sc.copy_slide(slide_id, new_slide)
+            sc.save()
             node = self.add_node(new_slide, x, y)
             self._place(branch, after, [node["id"]])
             return {"slide": new_slide, "node": node["id"]}
@@ -614,6 +631,10 @@ class Project:
                     new_slide = by_sld[item["_sld"]]
                     if item["action"] == "duplicate" and src["slide"] in self.descriptions:
                         self.descriptions[new_slide] = self.descriptions[src["slide"]]
+                    if item["action"] == "duplicate":
+                        sc = self.scripts()
+                        sc.copy_slide(src["slide"], new_slide)
+                        sc.save()
                     n = self.add_node(new_slide, src["x"], src["y"] + Y_STEP * 0.75)
                     path.append(n["id"])
             self.create_branch(name)
@@ -838,6 +859,9 @@ class Project:
         meta = self.layer(key)
         self.layer_store.save_index([l for l in self.layers() if l["id"] != meta["id"]])
         self.layer_store.remove(meta["id"])
+        sc = self.scripts()
+        sc.drop(layer=meta["id"])
+        sc.save()
 
     def shape_hashes(self) -> dict[str, dict[str, str]]:
         """Baseの図形ハッシュ(見直し判定用)。Baseが変わるまでキャッシュする。"""
@@ -913,6 +937,78 @@ class Project:
         else:
             raise ProjectError("不明な操作です: %s" % action)
         self.layer_store.save(meta["id"], data)
+
+    # ------------------------------------------------------------------ scripts
+    def scripts(self):
+        from .scripts import Scripts
+
+        return Scripts(self.root)
+
+    def script_rows(self, branch: str | None, layer: str | None) -> list[dict]:
+        """Branchの経路(省略時はBaseの全スライド)の順に、使う原稿を並べる。"""
+        lid = self.layer(layer)["id"] if layer else None
+        sc = self.scripts()
+        if branch:
+            items = [(n["id"], s) for n, s in self.path_slides(branch)]
+        else:
+            items = [(None, s) for s in self.slides]
+        order = {s["id"]: i + 1 for i, s in enumerate(self.slides)}
+        out = []
+        for nid, s in items:
+            r = sc.resolve(s["id"], branch, lid)
+            out.append({"node": nid, "slide": s["id"], "order": order[s["id"]], "title": s["title"],
+                        "text": r["text"], "source": r["source"], "fallback": r["fallback"],
+                        "branch_specific": bool(r["source"] and r["source"].startswith("B:"))})
+        return out
+
+    def set_script(self, slide_id: str, text: str, branch: str | None = None, layer: str | None = None) -> None:
+        """原稿を書く。branch を指定するとそのBranchだけの原稿、layer を指定するとそのレイヤーの原稿。"""
+        from .scripts import scope_key
+
+        if self.slide(slide_id) is None:
+            raise ProjectError("スライドがありません: %s" % slide_id)
+        if branch:
+            self.branch(branch)
+        lid = self.layer(layer)["id"] if layer else None
+        sc = self.scripts()
+        sc.set(slide_id, scope_key(branch, lid), text)
+        sc.save()
+
+    def import_notes(self, overwrite: bool = False) -> int:
+        """Base資料のノートを共通の原稿として取り込む。既に共通の原稿があるスライドは overwrite=False なら飛ばす。"""
+        from .scripts import notes_by_slide
+
+        sc = self.scripts()
+        n = 0
+        for sid, text in notes_by_slide(Package.open(self.base_path)).items():
+            if text.strip() and (overwrite or not sc.get(sid, "*")):
+                sc.set(sid, "*", text)
+                n += 1
+        sc.save()
+        return n
+
+    def sync_notes(self, pptx: str | Path, sent: dict, branch: str | None, layer_id: str | None) -> int:
+        """PowerPointで直したノートを原稿に書き戻す。sent は書き出し時の原稿(apply_to_package の返り値)。
+
+        書き出した原稿と違うノートだけを書き戻し、sent も更新する。返り値: 書き戻したスライド数。
+        """
+        from .scripts import notes_by_slide, writeback_key
+
+        known = {s["id"] for s in self.slides}
+        sc = self.scripts()
+        n = 0
+        for sid, text in notes_by_slide(Package.open(pptx)).items():
+            if sid not in known:
+                continue
+            prev = sent.get(sid, {})
+            if text.strip() == (prev.get("text") or "").strip():
+                continue
+            key = writeback_key(prev, branch, layer_id)
+            sc.set(sid, key, text)
+            sent[sid] = {"source": key if text.strip() else None, "fallback": False, "text": text}
+            n += 1
+        sc.save()
+        return n
 
     # ------------------------------------------------------------------ history
     def commit(self, message: str) -> dict:

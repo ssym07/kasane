@@ -78,6 +78,17 @@ export type HistoryDiff = {
 
 export type PreviewStatus = { available: boolean; running: boolean; images: Record<string, string>; error: string | null };
 
+export type ScriptRow = {
+  node: string | null;
+  slide: string;
+  order: number;
+  title: string;
+  text: string;
+  source: string | null;
+  fallback: boolean;
+  branch_specific: boolean;
+};
+
 export class ApiError extends Error {}
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -152,5 +163,16 @@ export const api = {
   restore: (rev: string) => call<Project>("POST", "/history/restore", { rev }),
   previews: (layer: string | null) => call<PreviewStatus>("GET", "/previews" + (layer ? `?layer=${enc(layer)}` : "")),
   previewUrl: (key: string) => `/api/previews/img/${key}.png`,
+  scripts: (branch: string | null, layer: string | null) => {
+    const q = new URLSearchParams();
+    if (branch) q.set("branch", branch);
+    if (layer) q.set("layer", layer);
+    return call<ScriptRow[]>("GET", "/scripts?" + q.toString());
+  },
+  setScript: (slide: string, text: string, branch: string | null, layer: string | null) =>
+    call<Project>("PUT", "/scripts", { slide, text, branch, layer }),
+  importNotes: () => call<Project>("POST", "/scripts/import-notes", { overwrite: false }),
+  scriptsPdf: (branch: string | null, layer: string | null) =>
+    call<{ file: string; slides: number }>("POST", "/export/scripts-pdf", { branch, layer }),
   downloadUrl: (name: string) => `/api/exports/${enc(name)}`,
 };

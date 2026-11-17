@@ -15,6 +15,8 @@
   pbranch export <project> [<branch>] --layer English      # Branch × Layer
   pbranch edit <project> --layer English                   # レイヤーをPowerPointで編集
   pbranch commit <project> -m "メッセージ" / log / diff <project> r3 [r5] / restore <project> r3   # 履歴
+  pbranch scripts <project> [branch] [--layer L] / script <project> <slide> "原稿" [--branch B] [--layer L]
+  pbranch script-pdf <project> [branch] [--layer L] / import-notes <project>                # 原稿
   pbranch serve <project> [--port 8765]
 """
 from __future__ import annotations
@@ -202,6 +204,28 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--branch", help="この経路に入れる")
     a.add_argument("--after", help="このノードの直後に入れる(省略時は末尾)")
 
+    a = sub.add_parser("scripts", help="原稿の一覧(Branchの経路順)")
+    a.add_argument("project")
+    a.add_argument("branch", nargs="?")
+    a.add_argument("--layer")
+
+    a = sub.add_parser("script", help="原稿を書く(空文字で削除)")
+    a.add_argument("project")
+    a.add_argument("slide")
+    a.add_argument("text")
+    a.add_argument("--branch", help="このBranchだけの原稿にする")
+    a.add_argument("--layer", help="このレイヤーの原稿にする")
+
+    a = sub.add_parser("import-notes", help="Base資料のノートを共通の原稿として取り込む")
+    a.add_argument("project")
+    a.add_argument("--overwrite", action="store_true", help="既にある共通の原稿も上書きする")
+
+    a = sub.add_parser("script-pdf", help="原稿をスライドごとに1ページのPDFにする")
+    a.add_argument("project")
+    a.add_argument("branch", nargs="?")
+    a.add_argument("--layer")
+    a.add_argument("-o", "--out")
+
     a = sub.add_parser("commit", help="今の状態を版として記録する")
     a.add_argument("project")
     a.add_argument("-m", "--message", default="")
@@ -279,6 +303,22 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "export":
             out, mapping = export_branch(p, args.branch, args.out, layer=args.layer)
             print("書き出し: %s (%d枚)" % (out, len(mapping)))
+        elif args.cmd == "scripts":
+            for r in p.script_rows(args.branch, args.layer):
+                mark = "（未翻訳）" if r["fallback"] else ""
+                print("#%d %s [%s]%s" % (r["order"], r["title"], r["source"] or "なし", mark))
+                for line in (r["text"] or "（原稿なし）").split("\n"):
+                    print("    " + line)
+        elif args.cmd == "script":
+            p.set_script(args.slide, args.text, args.branch, args.layer)
+        elif args.cmd == "import-notes":
+            print("取り込んだスライド: %d" % p.import_notes(args.overwrite))
+        elif args.cmd == "script-pdf":
+            from .pdf import script_pdf
+
+            label = (args.branch or "base") + ("-" + p.layer(args.layer)["name"] if args.layer else "")
+            out = args.out or p.root / "exports" / ("%s-%s-原稿.pdf" % (p.manifest["name"], label))
+            print("書き出し: %s" % script_pdf(p, args.branch, args.layer, out))
         elif args.cmd == "commit":
             r = p.commit(args.message)
             print("記録: %s %s" % (r["id"], r["message"]))

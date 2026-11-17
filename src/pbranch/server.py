@@ -201,6 +201,36 @@ def create_app(project_root: str | Path) -> FastAPI:
         # 内容ハッシュが名前なので、ずっとキャッシュしてよい
         return FileResponse(f, media_type="image/png", headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
+    @app.get("/api/scripts")
+    def get_scripts(branch: str | None = None, layer: str | None = None):
+        try:
+            return Project(root).script_rows(branch or None, layer or None)
+        except ProjectError as e:
+            raise HTTPException(400, str(e))
+
+    @app.put("/api/scripts")
+    def put_script(slide: str = Body(...), text: str = Body(""), branch: str | None = Body(None),
+                   layer: str | None = Body(None)):
+        return mutate(lambda p: p.set_script(slide, text, branch, layer))
+
+    @app.post("/api/scripts/import-notes")
+    def import_notes(overwrite: bool = Body(False, embed=True)):
+        return mutate(lambda p: {"imported": p.import_notes(overwrite)})
+
+    @app.post("/api/export/scripts-pdf")
+    def export_scripts_pdf(branch: str | None = Body(None), layer: str | None = Body(None)):
+        from .pdf import script_pdf
+
+        with lock:
+            p = Project(root)
+            try:
+                label = (branch or "base") + ("-" + p.layer(layer)["name"] if layer else "")
+                safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in "%s-%s-原稿" % (p.manifest["name"], label))
+                out = script_pdf(p, branch, layer, root / "exports" / (safe + ".pdf"))
+            except ProjectError as e:
+                raise HTTPException(400, str(e))
+            return {"file": out.name, "path": str(out), "slides": len(p.script_rows(branch, layer))}
+
     @app.get("/api/history")
     def history():
         from .history import History

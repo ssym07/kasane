@@ -23,7 +23,7 @@ from pathlib import Path
 
 from lxml import etree
 
-FILES = ["manifest.json", "slides/index.json", "slides/descriptions.json", "graph.json", "branches.json"]
+FILES = ["manifest.json", "slides/index.json", "slides/descriptions.json", "graph.json", "branches.json", "scripts.json"]
 DIRS = ["layers", "assets"]
 BASE = "slides/base.pptx"
 
@@ -275,6 +275,11 @@ def diff(a: Snapshot, b: Snapshot) -> dict:
                     for s in sorted(set(da) | set(db), key=lambda x: order_b.get(x, order_a.get(x, 0)))
                     if da.get(s, "") != db.get(s, "")]
 
+    sa = a.json("scripts.json", {"scripts": {}})["scripts"]
+    sb = b.json("scripts.json", {"scripts": {}})["scripts"]
+    scripts = [label(s) for s in sorted(set(sa) | set(sb), key=lambda x: order_b.get(x, order_a.get(x, 0)))
+               if sa.get(s, {}) != sb.get(s, {})]
+
     na = {n["id"]: n for n in a.json("graph.json", {"nodes": []})["nodes"]}
     nb = {n["id"]: n for n in b.json("graph.json", {"nodes": []})["nodes"]}
 
@@ -319,8 +324,8 @@ def diff(a: Snapshot, b: Snapshot) -> dict:
         if changed or la[k]["name"] != meta["name"]:
             layers["changed"].append({"name": meta["name"], "renamed_from": la[k]["name"] if la[k]["name"] != meta["name"] else None,
                                       "slides": changed})
-    empty = not any([slides["added"], slides["removed"], slides["changed"], descriptions,
+    empty = not any([slides["added"], slides["removed"], slides["changed"], descriptions, scripts,
                      branches["added"], branches["removed"], branches["changed"], moved,
                      layers["added"], layers["removed"], layers["changed"]])
-    return {"slides": slides, "descriptions": descriptions, "branches": branches, "moved_nodes": moved,
+    return {"slides": slides, "descriptions": descriptions, "scripts": scripts, "branches": branches, "moved_nodes": moved,
             "layers": layers, "empty": empty}

@@ -131,7 +131,7 @@ def build_branch_package(base: Package, path: list[tuple[str, str]]) -> tuple[Pa
 
 
 def export_branch(project: Project, branch: str | None, out: str | Path | None = None,
-                  layer: str | None = None) -> tuple[Path, list[dict]]:
+                  layer: str | None = None, notes: bool = True) -> tuple[Path, list[dict]]:
     """Branch を書き出す。branch=None ならBase全体(全スライド、編集・読み戻し用)。
 
     layer を指定すると、そのレイヤーを重ねてから経路を切り出す(Branch × Layer)。
@@ -155,6 +155,11 @@ def export_branch(project: Project, branch: str | None, out: str | Path | None =
     if layer_meta:
         label += "-" + layer_meta["name"]
     pkg, mapping = build_branch_package(base, path)
+    sent = {}
+    if notes:  # 原稿をノート欄に入れる
+        from .scripts import apply_to_package
+
+        sent = apply_to_package(pkg, project.scripts(), branch, layer_meta["id"] if layer_meta else None)
     if out is None:
         safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in label)
         out = project.root / "exports" / ("%s-%s.pptx" % (project.manifest["name"], safe))
@@ -165,6 +170,7 @@ def export_branch(project: Project, branch: str | None, out: str | Path | None =
         "branch": branch,
         "layer": layer_meta["id"] if layer_meta else None,
         "stale": stale,
+        "scripts": sent,
         "file": out.name,
         "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "slides": mapping,

@@ -16,6 +16,7 @@ import { BranchEdge, type BranchFlowEdge } from "./BranchEdge";
 import { collapseView, findRuns } from "./collapse";
 import { BranchPlanner } from "./BranchPlanner";
 import { HistoryPanel } from "./HistoryPanel";
+import { ScriptView } from "./ScriptView";
 
 const nodeTypes = { slide: SlideNode, run: RunNode };
 const edgeTypes = { branch: BranchEdge };
@@ -46,6 +47,7 @@ export default function App() {
   const homed = useRef(false);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [edit, setEdit] = useState<EditStatus>({ active: false });
+  const [mode, setMode] = useState<"graph" | "script">("graph");
   const [previews, setPreviews] = useState<PreviewStatus | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<boolean>(() => {
@@ -290,7 +292,12 @@ export default function App() {
     const ro = new ResizeObserver(() => setCanvasSize({ w: el.clientWidth, h: el.clientHeight }));
     ro.observe(el);
     return () => ro.disconnect();
-  }, [project === null]);
+  }, [project === null, mode]);
+
+  // 原稿の画面からグラフに戻ったら、キャンバスを作り直すので表示位置も整え直す
+  useEffect(() => {
+    if (mode === "graph") homed.current = false;
+  }, [mode]);
 
   /**
    * 動かせる範囲 = 表示中のスライドの外接矩形 + 余白。
@@ -508,14 +515,24 @@ export default function App() {
           </span>
         </div>
         <div className="actions">
-          <button
-            disabled={busy}
-            onClick={async () => {
-              if (await run(() => api.layout())) homed.current = false;
-            }}
-          >
-            自動配置
-          </button>
+          <span className="seg mode">
+            <button className={mode === "graph" ? "on share" : ""} onClick={() => setMode("graph")}>
+              グラフ
+            </button>
+            <button className={mode === "script" ? "on share" : ""} onClick={() => setMode("script")}>
+              原稿
+            </button>
+          </span>
+          {mode === "graph" && (
+            <button
+              disabled={busy}
+              onClick={async () => {
+                if (await run(() => api.layout())) homed.current = false;
+              }}
+            >
+              自動配置
+            </button>
+          )}
           <button className="primary" disabled={!activeBranch || busy} onClick={() => doExport(active)}>
             「{active ?? "-"}{layer ? ` × ${layer.name}` : ""}」をPPTXに書き出し
           </button>
@@ -604,6 +621,20 @@ export default function App() {
       )}
 
       <main>
+        {mode === "script" && (
+          <ScriptView
+            project={project}
+            branch={active}
+            layer={layer}
+            selected={selected}
+            onSelect={setSelected}
+            busy={busy}
+            run={run}
+            setError={(m) => setError(m)}
+            onExported={(file, slides, label) => setExported({ file, slides, label })}
+          />
+        )}
+        {mode === "graph" && (
         <div className="canvas" ref={canvasRef}>
           <ReactFlow
             nodes={nodes}
@@ -666,6 +697,7 @@ export default function App() {
             );
           })()}
         </div>
+        )}
 
         <aside>
           <section>

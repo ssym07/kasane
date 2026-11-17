@@ -112,6 +112,10 @@ class EditSession:
             raise ProjectError("編集セッションがありません")
         return self._sync(st, Path(st["file"]).stat().st_mtime, allow_delete=True)
 
+    def _sent_from_export(self, st: dict) -> dict:
+        rec = Path(st["file"]).with_name(Path(st["file"]).stem + ".export.json")
+        return json.loads(rec.read_text(encoding="utf-8")).get("scripts", {}) if rec.exists() else {}
+
     def _sync(self, st: dict, mtime: float, allow_delete: bool) -> bool:
         st["mtime"] = mtime  # 失敗しても同じ保存を何度も読み直さない
         try:
@@ -129,6 +133,12 @@ class EditSession:
             st["needs_confirm"] = "消えます" in str(e)
             self._save(st)
             return False
+        # ノート欄の原稿の書き戻し(スライドの取り込みが済んでから)
+        try:
+            sent = st.setdefault("scripts_sent", self._sent_from_export(st))
+            report["notes_updated"] = p.sync_notes(st["file"], sent, st.get("branch"), st.get("layer"))
+        except Exception as e:
+            report["notes_error"] = str(e)
         st["hints"]["slides"].update(report.pop("assigned_slides", {}))
         st["hints"]["shapes"].update(report.pop("assigned_shapes", {}))
         st["syncs"] += 1

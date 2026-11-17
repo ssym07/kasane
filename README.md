@@ -175,9 +175,10 @@ Research.pbranch/
 
 ### Phase 2 — 原稿
 
-- [ ] スライドIDに紐づく発表原稿
-- [ ] レイヤー・経路別の原稿差分
-- [ ] PowerPointノート欄との入出力
+- [x] スライドIDに紐づく発表原稿
+- [x] レイヤー・経路別の原稿差分
+- [x] PowerPointノート欄との入出力（書き出しでノートに入れ、PowerPointで直したノートを読み戻す）
+- [x] 原稿のPDF出力（スライドごとに1ページ）
 
 ### Phase 3 — 詳細管理
 
@@ -236,6 +237,14 @@ Research.pbranch/
 - **比較:** スライドの追加・削除・内容の変更（スライドXMLと直接の参照先）、説明、Branchの経路、レイヤー（差分のあるスライド）、配置。
 - PowerPointで編集中は復元できない（記録と比較はできる）。
 
+### Phase 2（原稿）での決定事項
+
+- **保存形式:** `scripts.json` にスライドごと・スコープごとの原稿を持つ。スコープは「共通」「レイヤー」「Branch専用」「Branch×レイヤー専用」。
+- **使う原稿の決め方:** Branch B・レイヤー L のとき「B×L → L →（未翻訳として）B → 共通」、レイヤーなしなら「B → 共通」。
+- **ノートからの書き戻し:** 書き出したときの原稿と違うノートだけを、そのとき使ったスコープに書き戻す。未翻訳（共通を借りていた）ならレイヤーの原稿にする。
+- **PDF:** 日本語は macOS の Arial Unicode を埋め込む（無ければ reportlab 内蔵のフォント）。
+- 原稿も履歴の記録・比較の対象。Branch名の変更・削除、レイヤーの削除、スライドの複製に追従する。
+
 ### プレビューについて
 
 - Quick Look は資料の1枚目しか描かないので、スライドを1枚ずつ単独の資料として書き出して描かせる（18枚で約1秒）。
@@ -267,6 +276,7 @@ GUIでの操作:
 - **合流:** 選択中のBranchの最後のカードから、別のBranchのカードへドラッグすると、そこに合流してそのBranchの続き（そのスライドから最後まで）を引き継ぐ。合流先を通るBranchが複数あるときは、合流先のカードを選んで「〜の最後からここに合流（〇〇の続き N枚）」でどの続きを使うか選ぶ。
 - 「＋ 新規」で新しいBranchを作るとき、元のBranchのスライドごとに「共有／複製／空／外す」を選べる（↧ でそこまで共有・以降は外す）。カードの「ここから分岐」でも同じ画面が開く。
 - 経路の「＋ 空のスライド」で、レイアウトとタイトルを選んで新しいスライドを作る。選択中のカードの後ろ（未選択なら末尾）に入る。ノードを選んで「複製して〜に追加」なら既存スライドを土台にできる。
+- **原稿:** ヘッダーの「原稿」で、選択中のBranchのスライドを経路順に並べた原稿の画面になる（レイヤーを選んでいればそのレイヤーの原稿）。英語の原稿が無いスライドは「未翻訳」として共通の原稿を下に表示する。「〜だけの原稿」にチェックすると、そのBranchを発表するときだけ使う原稿になる。PPTXを書き出すと原稿がノート欄に入り、「PowerPointで編集」でノートを直して保存すると原稿に反映される。「原稿PDFを書き出し」でスライドごとに1ページのPDFを作る。プロジェクト作成時に元の資料のノートを共通の原稿として取り込む（既存のプロジェクトは「ノートから取り込む」）。
 - **プレビュー:** カードにカーソルを合わせる（または選ぶ）と、キャンバス左上にスライドの画像が大きく出る。キャンバス右上の「サムネイル」でカードにも画像を出せる。レイヤーを選んでいればレイヤーを重ねた見た目になる。画像は macOS の Quick Look で作り（PowerPointとは細部が違うことがある）、`previews/` にキャッシュして、中身が変わったスライドだけ作り直す。macOS 以外では使えない。
 - **履歴:** 右の「履歴」で「この状態を記録」（メッセージ付き）。版ごとに「今と比較」で違い（スライド・説明・Branchの経路・レイヤー）を見て、「この版に戻す」で戻せる。戻しても今の状態は履歴に残る。
 - **レイヤー:** 右の「Layer」で「＋新規」（例: English）→ 選んだ状態で「Englishを PowerPointで編集」→ 翻訳・配置の調整をして保存すると、Baseと違う図形だけがレイヤーに記録される。カードの「English」印は差分のあるスライド、「⚠」は見直しが必要なスライド（レイヤーで置き換えた図形のBase側が後から変わった）。見直しは「確認済みにする」か「Baseに戻す」で解消する。
@@ -291,6 +301,10 @@ uv run pbranch edit Research.pbranch --layer English   # レイヤーをPowerPoi
 uv run pbranch layer list Research.pbranch             # 差分の数と見直しが必要な図形
 uv run pbranch export Research.pbranch dev --layer English
 
+uv run pbranch scripts Research.pbranch dev --layer English     # 原稿の一覧
+uv run pbranch script Research.pbranch <スライドID> "原稿" [--branch dev] [--layer English]
+uv run pbranch script-pdf Research.pbranch dev --layer English  # 原稿PDF
+
 uv run pbranch commit Research.pbranch -m "英語レイヤーの1回目"   # 履歴
 uv run pbranch log Research.pbranch
 uv run pbranch diff Research.pbranch r2          # r2 と今の違い（r2 r5 で版どうし）
@@ -304,7 +318,7 @@ uv run pytest                 # テスト（pbranch-spike/sample.pptx があれ�
 (cd web && pnpm dev)          # GUIの開発サーバ（/api は pbranch serve の8765へプロキシ）
 ```
 
-コード構成: `src/pbranch/opc.py`（OPCパッケージ）、`deck.py`（タグID・照合・スライド複製）、`project.py`（プロジェクト・Branch・レイヤー操作）、`export.py`（経路の書き出し）、`layer.py`（図形単位レイヤーの抽出・適用・見直し検知）、`edit.py`（PowerPoint編集セッション）、`merge.py`（編集した資料からBaseへのスライド取り込み・空のスライド）、`history.py`（履歴の記録・比較・復元）、`preview.py`（Quick Look によるプレビュー画像）、`cli.py`、`server.py`、`web/`（GUI）。
+コード構成: `src/pbranch/opc.py`（OPCパッケージ）、`deck.py`（タグID・照合・スライド複製）、`project.py`（プロジェクト・Branch・レイヤー操作）、`export.py`（経路の書き出し）、`layer.py`（図形単位レイヤーの抽出・適用・見直し検知）、`edit.py`（PowerPoint編集セッション）、`merge.py`（編集した資料からBaseへのスライド取り込み・空のスライド）、`history.py`（履歴の記録・比較・復元）、`preview.py`（Quick Look によるプレビュー画像）、`scripts.py`（原稿・ノート欄の入出力）、`pdf.py`（原稿PDF）、`cli.py`、`server.py`、`web/`（GUI）。
 
 使い捨てスクリプトによる事前検証（PowerPoint for Mac、資料1件）で、次の点を確認した。詳細は `FINDINGS.md` を参照。
 
