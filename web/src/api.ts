@@ -54,6 +54,28 @@ export type EditStatus = {
   project_updated?: string;
 };
 
+export type Revision = {
+  id: string;
+  parent: string | null;
+  created: string;
+  message: string;
+  auto?: boolean;
+  stats: { slides: number; branches: number; layers: number };
+};
+export type HistoryInfo = { revisions: Revision[]; dirty: boolean; size: number };
+export type HistoryDiff = {
+  empty: boolean;
+  slides: { added: string[]; removed: string[]; changed: string[] };
+  descriptions: { slide: string; before: string; after: string }[];
+  branches: {
+    added: { name: string; count: number }[];
+    removed: { name: string; count: number }[];
+    changed: { name: string; before: string[]; after: string[]; added: string[]; removed: string[] }[];
+  };
+  moved_nodes: number;
+  layers: { added: string[]; removed: string[]; changed: { name: string; renamed_from: string | null; slides: string[] }[] };
+};
+
 export class ApiError extends Error {}
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -122,5 +144,9 @@ export const api = {
     call<Project>("POST", "/slides", { layout, title, branch, after }),
   editStop: () => call<Project>("POST", "/edit/stop"),
   editConfirmDelete: () => call<EditStatus>("POST", "/edit/confirm-delete"),
+  history: () => call<HistoryInfo>("GET", "/history"),
+  commit: (message: string) => call<Revision>("POST", "/history/commit", { message }),
+  historyDiff: (a: string, b: string) => call<HistoryDiff>("GET", `/history/diff?a=${enc(a)}&b=${enc(b)}`),
+  restore: (rev: string) => call<Project>("POST", "/history/restore", { rev }),
   downloadUrl: (name: string) => `/api/exports/${enc(name)}`,
 };

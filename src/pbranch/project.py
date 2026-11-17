@@ -16,6 +16,7 @@
   exports/             書き出したPPTXと、その対応表(*.export.json)
   edit-session.json    PowerPointで編集中のときだけ存在する(edit.py)
   layers/, assets/     図形単位レイヤー(layer.py)
+  revisions/           履歴(history.py)
 """
 from __future__ import annotations
 
@@ -90,6 +91,9 @@ class Project:
         nodes = [{"id": new_id("n-", used), "slide": s["id"], "x": i * X_STEP, "y": 0} for i, s in enumerate(registry)]
         _write(root / "graph.json", {"nodes": nodes})
         _write(root / "branches.json", {"branches": [{"name": "main", "color": COLORS[0], "nodes": [n["id"] for n in nodes]}]})
+        from .history import History
+
+        History(root).commit("プロジェクトを作成（%s）" % Path(pptx).name)
         return cls(root)
 
     def save(self, fix_flow: bool = True) -> None:
@@ -909,6 +913,21 @@ class Project:
         else:
             raise ProjectError("不明な操作です: %s" % action)
         self.layer_store.save(meta["id"], data)
+
+    # ------------------------------------------------------------------ history
+    def commit(self, message: str) -> dict:
+        from .history import History
+
+        return History(self.root).commit(message)
+
+    def restore(self, rev_id: str) -> dict:
+        from .history import History, HistoryError
+
+        self._guard_base()
+        try:
+            return History(self.root).restore(rev_id)
+        except HistoryError as e:
+            raise ProjectError(str(e))
 
     def to_dict(self) -> dict:
         return {

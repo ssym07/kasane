@@ -206,3 +206,16 @@ details[open] summary h2::before { content: "▾ "; }
 .step .dots { display: inline-flex; }
 .step .sdot { width: 8px; height: 8px; border-radius: 50%; margin-left: -2px; box-shadow: 0 0 0 1px var(--card); }
 .step .sdot:first-child { margin-left: 0; }
+.dirty { font-size: 11px; font-weight: 600; color: #c2410c; background: color-mix(in srgb, #ea580c 14%, transparent); border-radius: 4px; padding: 0 6px; margin-left: 6px; }
+.small-inline { font-size: 12px; align-self: center; }
+.history { margin-top: 8px; }
+.history li { padding: 6px 0; border-top: 1px solid var(--border); }
+.history li.auto .hmsg { color: var(--muted); }
+.hrow { display: flex; gap: 6px; align-items: baseline; font-size: 12px; }
+.rid { font-weight: 700; font-variant-numeric: tabular-nums; }
+.hmsg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.diff { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--hover); font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
+.diff .add { color: #15803d; }
+.diff .del { color: var(--danger); }
+.diff .chg { color: var(--text); }
+.diff .sub { margin-left: 12px; }

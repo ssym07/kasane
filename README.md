@@ -169,9 +169,9 @@ Research.pbranch/
 
 ### MVP 3 — 履歴管理
 
-- [ ] 明示的なコミット
-- [ ] 変更履歴の閲覧
-- [ ] 差分比較と過去版への復元
+- [x] 明示的なコミット（「この状態を記録」。プロジェクト作成時に r1 を自動記録）
+- [x] 変更履歴の閲覧
+- [x] 差分比較と過去版への復元（復元も新しい版として記録。未記録の変更は復元前に自動記録）
 
 ### Phase 2 — 原稿
 
@@ -204,7 +204,7 @@ Research.pbranch/
 
 ## 開発状況
 
-**MVP 2 まで実装。** このREADMEは目標仕様をまとめたもので、チェックの付いていない機能は未実装。
+**MVP 3 まで実装。** このREADMEは目標仕様をまとめたもので、チェックの付いていない機能は未実装。
 
 ### MVP 1 での決定事項
 
@@ -227,6 +227,14 @@ Research.pbranch/
 - **同一性の比較:** PowerPointの保存時の揺れを除いて比べる（runの分割・結合、`dirty`/`err` 等の属性、空の書式指定、`cNvPr` のidと `creationId`、IDタグ）。画像はファイル内容のハッシュで比べる。
 - **見直し検知:** 置き換えた時点のBase図形のハッシュを持ち、Baseの図形ハッシュ（`slides/shape-hashes.json` にキャッシュ）と比べる。レイヤーの図形を変えずに読み戻した場合は、置き換え時点の基準を引き継ぐ。
 - **レイヤーで扱わないもの（警告して無視）:** スライドの追加・削除・複製、背景・アニメーション・切り替え、ノート、グラフなど別パートを持つ図形。
+
+### MVP 3 での決定事項
+
+- **版は直線的に積む:** 過去の版への復元は「その版の内容を持つ新しい版」として記録する（Gitの revert に近い）。履歴は消えないので、戻したことも取り消せる。記録していない変更があれば、復元前に自動で記録する。
+- **保存形式:** `revisions/index.json`（版の一覧）、`revisions/<id>.json`（ファイルとBaseのパートごとの内容ハッシュ）、`revisions/objects/`（内容。zlib圧縮・内容ハッシュで共有）。Baseはパート単位で持つので、17MBの資料でも説明だけの変更なら増えるのは数KB。
+- **記録しないもの:** `exports/`、編集セッション、Baseの1つ前のバックアップ、ハッシュのキャッシュ。
+- **比較:** スライドの追加・削除・内容の変更（スライドXMLと直接の参照先）、説明、Branchの経路、レイヤー（差分のあるスライド）、配置。
+- PowerPointで編集中は復元できない（記録と比較はできる）。
 
 検証: スパイクの日英資料（18枚）を、タグを写した英語版から取り込むと「置き換え157・追加3・削除7」となり（FINDINGS 検証2と同じ内訳）、Base＋Englishレイヤーで書き出した資料は全スライドの図形が英語版と一致した。レイヤーの保存量は1MB未満。
 
@@ -253,6 +261,7 @@ GUIでの操作:
 - **合流:** 選択中のBranchの最後のカードから、別のBranchのカードへドラッグすると、そこに合流してそのBranchの続き（そのスライドから最後まで）を引き継ぐ。合流先を通るBranchが複数あるときは、合流先のカードを選んで「〜の最後からここに合流（〇〇の続き N枚）」でどの続きを使うか選ぶ。
 - 「＋ 新規」で新しいBranchを作るとき、元のBranchのスライドごとに「共有／複製／空／外す」を選べる（↧ でそこまで共有・以降は外す）。カードの「ここから分岐」でも同じ画面が開く。
 - 経路の「＋ 空のスライド」で、レイアウトとタイトルを選んで新しいスライドを作る。選択中のカードの後ろ（未選択なら末尾）に入る。ノードを選んで「複製して〜に追加」なら既存スライドを土台にできる。
+- **履歴:** 右の「履歴」で「この状態を記録」（メッセージ付き）。版ごとに「今と比較」で違い（スライド・説明・Branchの経路・レイヤー）を見て、「この版に戻す」で戻せる。戻しても今の状態は履歴に残る。
 - **レイヤー:** 右の「Layer」で「＋新規」（例: English）→ 選んだ状態で「Englishを PowerPointで編集」→ 翻訳・配置の調整をして保存すると、Baseと違う図形だけがレイヤーに記録される。カードの「English」印は差分のあるスライド、「⚠」は見直しが必要なスライド（レイヤーで置き換えた図形のBase側が後から変わった）。見直しは「確認済みにする」か「Baseに戻す」で解消する。
 
 CLIでも同じ操作ができる（`uv run pbranch --help`）。
@@ -274,6 +283,11 @@ uv run pbranch layer create Research.pbranch English
 uv run pbranch edit Research.pbranch --layer English   # レイヤーをPowerPointで編集
 uv run pbranch layer list Research.pbranch             # 差分の数と見直しが必要な図形
 uv run pbranch export Research.pbranch dev --layer English
+
+uv run pbranch commit Research.pbranch -m "英語レイヤーの1回目"   # 履歴
+uv run pbranch log Research.pbranch
+uv run pbranch diff Research.pbranch r2          # r2 と今の違い（r2 r5 で版どうし）
+uv run pbranch restore Research.pbranch r2
 ```
 
 開発:
@@ -283,7 +297,7 @@ uv run pytest                 # テスト（pbranch-spike/sample.pptx があれ�
 (cd web && pnpm dev)          # GUIの開発サーバ（/api は pbranch serve の8765へプロキシ）
 ```
 
-コード構成: `src/pbranch/opc.py`（OPCパッケージ）、`deck.py`（タグID・照合・スライド複製）、`project.py`（プロジェクト・Branch・レイヤー操作）、`export.py`（経路の書き出し）、`layer.py`（図形単位レイヤーの抽出・適用・見直し検知）、`edit.py`（PowerPoint編集セッション）、`merge.py`（編集した資料からBaseへのスライド取り込み・空のスライド）、`cli.py`、`server.py`、`web/`（GUI）。
+コード構成: `src/pbranch/opc.py`（OPCパッケージ）、`deck.py`（タグID・照合・スライド複製）、`project.py`（プロジェクト・Branch・レイヤー操作）、`export.py`（経路の書き出し）、`layer.py`（図形単位レイヤーの抽出・適用・見直し検知）、`edit.py`（PowerPoint編集セッション）、`merge.py`（編集した資料からBaseへのスライド取り込み・空のスライド）、`history.py`（履歴の記録・比較・復元）、`cli.py`、`server.py`、`web/`（GUI）。
 
 使い捨てスクリプトによる事前検証（PowerPoint for Mac、資料1件）で、次の点を確認した。詳細は `FINDINGS.md` を参照。
 

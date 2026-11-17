@@ -15,6 +15,7 @@ import { RunNode, SlideNode, type LayerMark, type RunFlowNode, type SlideFlowNod
 import { BranchEdge, type BranchFlowEdge } from "./BranchEdge";
 import { collapseView, findRuns } from "./collapse";
 import { BranchPlanner } from "./BranchPlanner";
+import { HistoryPanel } from "./HistoryPanel";
 
 const nodeTypes = { slide: SlideNode, run: RunNode };
 const edgeTypes = { branch: BranchEdge };
@@ -914,6 +915,10 @@ export default function App() {
                 ))}
               </ul>
             </details>
+          </section>
+
+          <section>
+            <HistoryPanel project={project} editing={editing} busy={busy} run={run} setError={setError} />
           </section>
 
           {project.issues.length > 0 && (

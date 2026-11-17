@@ -178,6 +178,39 @@ def create_app(project_root: str | Path) -> FastAPI:
     def set_description(sid: str, text: str = Body(..., embed=True)):
         return mutate(lambda p: p.set_description(sid, text))
 
+    @app.get("/api/history")
+    def history():
+        from .history import History
+
+        h = History(root)
+        return {"revisions": h.log()[::-1], "dirty": h.is_dirty(), "size": h.size()}
+
+    @app.post("/api/history/commit")
+    def history_commit(message: str = Body("", embed=True)):
+        with lock:
+            return Project(root).commit(message)
+
+    @app.get("/api/history/diff")
+    def history_diff(a: str, b: str = "current"):
+        from .history import History, HistoryError, diff
+
+        h = History(root)
+        try:
+            return diff(h.resolve(a), h.resolve(b))
+        except HistoryError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/history/restore")
+    def history_restore(rev: str = Body(..., embed=True)):
+        with lock:
+            try:
+                r = Project(root).restore(rev)
+            except ProjectError as e:
+                raise HTTPException(400, str(e))
+            out = Project(root).to_dict()
+            out["result"] = r
+            return out
+
     @app.get("/api/edit")
     def edit_status():
         st = session.public()

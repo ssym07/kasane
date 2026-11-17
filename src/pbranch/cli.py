@@ -14,6 +14,7 @@
   pbranch layer list|create|rename|delete|sync|resolve ...  # 図形単位レイヤー
   pbranch export <project> [<branch>] --layer English      # Branch × Layer
   pbranch edit <project> --layer English                   # レイヤーをPowerPointで編集
+  pbranch commit <project> -m "メッセージ" / log / diff <project> r3 [r5] / restore <project> r3   # 履歴
   pbranch serve <project> [--port 8765]
 """
 from __future__ import annotations
@@ -30,6 +31,38 @@ def _label(p: Project, nid: str) -> str:
     n = p.node(nid)
     s = p.slide(n["slide"])
     return "%s [%s] %s" % (nid, n["slide"], s["title"] if s else "(削除済み)")
+
+
+def print_diff(d: dict) -> None:
+    if d["empty"]:
+        print("違いはありません")
+        return
+    s = d["slides"]
+    for k, name in (("added", "追加"), ("removed", "削除"), ("changed", "内容の変更")):
+        for x in s[k]:
+            print("スライド%s: %s" % (name, x))
+    for x in d["descriptions"]:
+        print("説明: %s 「%s」→「%s」" % (x["slide"], x["before"], x["after"]))
+    b = d["branches"]
+    for x in b["added"]:
+        print("Branch追加: %s (%d枚)" % (x["name"], x["count"]))
+    for x in b["removed"]:
+        print("Branch削除: %s (%d枚)" % (x["name"], x["count"]))
+    for x in b["changed"]:
+        print("Branch変更: %s %d枚 → %d枚" % (x["name"], len(x["before"]), len(x["after"])))
+        for y in x["added"]:
+            print("   + %s" % y)
+        for y in x["removed"]:
+            print("   - %s" % y)
+    l = d["layers"]
+    for x in l["added"]:
+        print("レイヤー追加: %s" % x)
+    for x in l["removed"]:
+        print("レイヤー削除: %s" % x)
+    for x in l["changed"]:
+        print("レイヤー変更: %s%s %s" % (x["name"], "（旧名 %s）" % x["renamed_from"] if x["renamed_from"] else "", ", ".join(x["slides"])))
+    if d["moved_nodes"]:
+        print("配置の変更: %d枚" % d["moved_nodes"])
 
 
 def cmd_status(p: Project) -> None:
@@ -169,6 +202,22 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--branch", help="この経路に入れる")
     a.add_argument("--after", help="このノードの直後に入れる(省略時は末尾)")
 
+    a = sub.add_parser("commit", help="今の状態を版として記録する")
+    a.add_argument("project")
+    a.add_argument("-m", "--message", default="")
+
+    a = sub.add_parser("log", help="記録した版の一覧")
+    a.add_argument("project")
+
+    a = sub.add_parser("diff", help="版どうし(省略時は今の状態)の違い")
+    a.add_argument("project")
+    a.add_argument("a", help="比較元の版(例: r3)")
+    a.add_argument("b", nargs="?", default="current", help="比較先の版(省略時は今の状態)")
+
+    a = sub.add_parser("restore", help="過去の版に戻す(戻したことも新しい版として記録)")
+    a.add_argument("project")
+    a.add_argument("rev")
+
     a = sub.add_parser("serve", help="GUIを起動する")
     a.add_argument("project")
     a.add_argument("--host", default="127.0.0.1")
@@ -230,6 +279,30 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "export":
             out, mapping = export_branch(p, args.branch, args.out, layer=args.layer)
             print("書き出し: %s (%d枚)" % (out, len(mapping)))
+        elif args.cmd == "commit":
+            r = p.commit(args.message)
+            print("記録: %s %s" % (r["id"], r["message"]))
+        elif args.cmd == "log":
+            from .history import History
+
+            h = History(p.root)
+            for r in h.log()[::-1]:
+                st = r["stats"]
+                print("%-4s %s  %s  (スライド%d / Branch%d / レイヤー%d)" % (
+                    r["id"], r["created"][:16].replace("T", " "), r["message"], st["slides"], st["branches"], st["layers"]))
+            print("未記録の変更: %s / 履歴の容量: %.1fMB" % ("あり" if h.is_dirty() else "なし", h.size() / 1e6))
+        elif args.cmd == "diff":
+            from .history import History, HistoryError, diff
+
+            h = History(p.root)
+            try:
+                d = diff(h.resolve(args.a), h.resolve(args.b))
+            except HistoryError as e:
+                raise ProjectError(str(e))
+            print_diff(d)
+        elif args.cmd == "restore":
+            r = p.restore(args.rev)
+            print("記録: %s %s" % (r["id"], r["message"]))
         elif args.cmd == "dup":
             r = p.duplicate_slide(args.slide, args.branch, args.after)
             print("複製: スライド %s / ノード %s" % (r["slide"], r["node"]))
