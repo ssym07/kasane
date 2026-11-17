@@ -272,7 +272,7 @@ pbranch open ~/Documents/発表.pptx
 ### Macアプリ（Kasane）
 
 ```sh
-./mac/build.sh     # Kasane.app をビルドして ~/Applications に入れる（上の uv tool install の後に）
+./mac/build.sh     # Kasane.app をビルドして /Applications に入れる（上の uv tool install の後に）
 ```
 
 - PPTXを右クリック →「このアプリで開く」→ Kasane、またはPPTX（か `.pbranch`）を Kasane のアイコンにドラッグ&ドロップで開く。単体で起動するとファイルを選ぶ画面が出る。

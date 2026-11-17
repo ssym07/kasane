@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Kasane.app をビルドして ~/Applications に入れ、「このアプリで開く」に登録する。
+# Kasane.app をビルドして /Applications に入れ、「このアプリで開く」に登録する。
 #   ./mac/build.sh            ビルドしてインストール
 #   ./mac/build.sh --no-install   mac/build/Kasane.app を作るだけ
 set -euo pipefail
@@ -28,9 +28,17 @@ echo "pbranch: $CLI"
 
 if [[ "${1:-}" != "--no-install" ]]; then
   echo "== インストール"
-  mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/Kasane.app"
-  cp -R "$APP" "$HOME/Applications/"
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Applications/Kasane.app"
-  echo "インストールしました: $HOME/Applications/Kasane.app"
+  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  # Finder の「アプリケーション」(/Applications) に入れる。書き込めなければユーザーの ~/Applications
+  DEST=/Applications
+  [[ -w "$DEST" ]] || { DEST="$HOME/Applications"; mkdir -p "$DEST"; }
+  # 以前 ~/Applications に入れたものは消す(2つあると「このアプリで開く」に重複して出る)
+  if [[ "$DEST" == /Applications && -d "$HOME/Applications/Kasane.app" ]]; then
+    $LSREGISTER -u "$HOME/Applications/Kasane.app" 2>/dev/null || true
+    rm -rf "$HOME/Applications/Kasane.app"
+  fi
+  rm -rf "$DEST/Kasane.app"
+  cp -R "$APP" "$DEST/"
+  $LSREGISTER -f "$DEST/Kasane.app"
+  echo "インストールしました: $DEST/Kasane.app"
 fi
