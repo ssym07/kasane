@@ -4,6 +4,43 @@ export type Step = { branch: string; color: string; index: number | string };
 /** 選択中のレイヤーでこのスライドに差分があるとき */
 export type LayerMark = { name: string; color: string; stale: boolean } | null;
 
+/**
+ * 各Branchで何枚目かのバッジ。同じ番号のBranchは1つのバッジにまとめ、色の点で並べる
+ * (Branchが多いとバッジがカードからはみ出すため)。
+ */
+function Steps({ steps }: { steps: Step[] }) {
+  const groups: { label: string; items: Step[] }[] = [];
+  for (const st of steps) {
+    const label = String(st.index);
+    const g = groups.find((x) => x.label === label);
+    if (g) g.items.push(st);
+    else groups.push({ label, items: [st] });
+  }
+  return (
+    <span className="steps">
+      {groups.map((g) => {
+        const title = g.items.map((x) => `${x.branch} の ${x.index}枚目`).join("\n");
+        if (g.items.length === 1)
+          return (
+            <span key={g.label} className="step" style={{ background: g.items[0].color }} title={title}>
+              {g.label}
+            </span>
+          );
+        return (
+          <span key={g.label} className="step multi" title={title}>
+            <span className="dots">
+              {g.items.map((x) => (
+                <span key={x.branch} className="sdot" style={{ background: x.color }} />
+              ))}
+            </span>
+            {g.label}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
 function LayerChip({ mark }: { mark: LayerMark }) {
   if (!mark) return null;
   return (
@@ -54,13 +91,7 @@ export function SlideNode({ data, selected }: NodeProps<SlideFlowNode>) {
             ⇤ {data.collapse.count}枚をまとめる
           </button>
         )}
-        <span className="steps">
-          {data.steps.map((s) => (
-            <span key={s.branch} className="step" style={{ background: s.color }} title={`${s.branch} の ${s.index}枚目`}>
-              {s.index}
-            </span>
-          ))}
-        </span>
+        <Steps steps={data.steps} />
       </div>
       <div className="slide-title">{data.title || "（無題）"}</div>
       {data.description && (
@@ -107,13 +138,7 @@ export function RunNode({ data, selected }: NodeProps<RunFlowNode>) {
           {range} · {data.count}枚
         </span>
         <LayerChip mark={data.layer} />
-        <span className="steps">
-          {data.steps.map((s) => (
-            <span key={s.branch} className="step" style={{ background: s.color }} title={`${s.branch} の ${s.index}枚目`}>
-              {s.index}
-            </span>
-          ))}
-        </span>
+        <Steps steps={data.steps} />
       </div>
       <div className="slide-title">{data.first || "（無題）"}</div>
       <div className="slide-line">⋮ {data.count - 2}枚</div>

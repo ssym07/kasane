@@ -70,7 +70,15 @@ def create_app(project_root: str | Path) -> FastAPI:
 
     @app.put("/api/nodes/positions")
     def move_nodes(positions: dict[str, dict] = Body(..., embed=True)):
-        return mutate(lambda p: p.move_nodes(positions))
+        # ドラッグで置いた位置はそのまま尊重する(自動でずらさない)
+        with lock:
+            p = Project(root)
+            try:
+                p.move_nodes(positions)
+                p.save(fix_flow=False)
+            except ProjectError as e:
+                raise HTTPException(400, str(e))
+            return p.to_dict()
 
     @app.post("/api/layout")
     def layout():

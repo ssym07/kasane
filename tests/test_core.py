@@ -219,3 +219,48 @@ def test_merge_into(proj):
     proj.set_branch_nodes("y", [n[4]])
     with pytest.raises(ProjectError, match="合流できません"):
         proj.merge_into("y", n[3])
+
+
+def _flow_ok(p):
+    pos = {n["id"]: n for n in p.nodes}
+    for e in p.edges():
+        if pos[e["target"]]["x"] < pos[e["source"]]["x"] + 260:
+            return False
+    for a in p.nodes:
+        for b in p.nodes:
+            if a is not b and abs(a["x"] - b["x"]) < 234 and abs(a["y"] - b["y"]) < 110:
+                return False
+    return True
+
+
+def test_fix_flow_after_merge(proj):
+    n = nodes(proj)
+    proj.auto_layout()
+    proj.save()
+    # 合流先(main の #3)より右に置いた2枚を通る Branch を作り、#3 に合流させる
+    a = proj.add_node(proj.slides[0]["id"], x=600, y=300)["id"]
+    b = proj.add_node(proj.slides[1]["id"], x=900, y=300)["id"]
+    proj.create_branch("purple")
+    proj.set_branch_nodes("purple", [a, b])
+    proj.merge_into("purple", n[2])
+    before = {x["id"]: (x["x"], x["y"]) for x in proj.nodes}
+    proj.save()
+    p = Project(proj.root)
+    assert _flow_ok(p)
+    after = {x["id"]: (x["x"], x["y"]) for x in p.nodes}
+    assert after[a] == before[a] and after[b] == before[b]  # 正しい位置のノードは動かさない
+    assert after[n[0]] == before[n[0]] and after[n[1]] == before[n[1]]
+    assert after[n[2]][0] >= before[b][0] + 260  # 合流先は合流元より右へ
+    assert after[n[3]][0] > after[n[2]][0] and after[n[4]][0] > after[n[3]][0]  # 続きも一緒にずれる
+
+
+def test_drag_positions_are_respected(tmp_path, deck):
+    from fastapi.testclient import TestClient
+
+    from pbranch.server import create_app
+
+    p = Project.create(tmp_path / "q.pbranch", deck)
+    c = TestClient(create_app(p.root))
+    n = nodes(p)
+    d = c.put("/api/nodes/positions", json={"positions": {n[1]: {"x": -500, "y": 0}}}).json()
+    assert next(x for x in d["nodes"] if x["id"] == n[1])["x"] == -500  # ドラッグは自動でずらさない

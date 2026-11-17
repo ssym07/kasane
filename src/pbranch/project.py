@@ -34,6 +34,7 @@ FORMAT = "pbranch/0.1"
 BRANCH_NAME = re.compile(r"^[^\s/\\:*?\"<>|][^/\\:*?\"<>|]{0,63}$")
 COLORS = ["#2563eb", "#db2777", "#16a34a", "#ea580c", "#7c3aed", "#0891b2", "#ca8a04", "#dc2626"]
 X_STEP, Y_STEP = 260, 200
+CARD_W, CARD_H = 214, 110  # GUIのカードの大きさ(重なり判定用、余白込みの目安)
 
 
 class ProjectError(Exception):
@@ -91,8 +92,11 @@ class Project:
         _write(root / "branches.json", {"branches": [{"name": "main", "color": COLORS[0], "nodes": [n["id"] for n in nodes]}]})
         return cls(root)
 
-    def save(self) -> None:
+    def save(self, fix_flow: bool = True) -> None:
+        """保存する。fix_flow=True なら、矢印が左向きになっている・カードが重なっている所を右へずらす。"""
         self.check()
+        if fix_flow:
+            self.fix_flow()
         self.manifest["updated"] = _now()
         _write(self.root / "manifest.json", self.manifest)
         _write(self.root / "slides/index.json", {"slides": self.slides})
@@ -251,6 +255,53 @@ class Project:
         for nid, pos in positions.items():
             n = self.node(nid)
             n["x"], n["y"] = float(pos["x"]), float(pos["y"])
+
+    def fix_flow(self) -> list[str]:
+        """経路が左から右へ流れるように、必要なノードだけを右へずらす。動かしたノードIDを返す。
+
+        - 矢印の先は、元のノードより X_STEP 以上右に置く(順にたどるので続きも一緒にずれる)。
+        - 同じ行(縦の位置が近い)でカードが重なったら、右側のカードをさらに右へずらす。
+        どちらも右へ動かすだけなので必ず止まる。既に条件を満たすノードは動かさない。
+        """
+        preds: dict[str, list[str]] = {n["id"]: [] for n in self.nodes}
+        succs: dict[str, list[str]] = {n["id"]: [] for n in self.nodes}
+        for e in self.edges():
+            preds[e["target"]].append(e["source"])
+            succs[e["source"]].append(e["target"])
+        # トポロジカル順(check() 済みなので循環はない)
+        indeg = {k: len(v) for k, v in preds.items()}
+        queue = [n["id"] for n in self.nodes if indeg[n["id"]] == 0]
+        order: list[str] = []
+        while queue:
+            k = queue.pop(0)
+            order.append(k)
+            for m in succs[k]:
+                indeg[m] -= 1
+                if indeg[m] == 0:
+                    queue.append(m)
+        rank = {k: i for i, k in enumerate(order)}
+        by_id = {n["id"]: n for n in self.nodes}
+        moved: set[str] = set()
+        for _ in range(200):
+            changed = False
+            for k in order:
+                need = max((by_id[p]["x"] + X_STEP for p in preds[k]), default=None)
+                if need is not None and by_id[k]["x"] < need:
+                    by_id[k]["x"] = need
+                    moved.add(k)
+                    changed = True
+            row = sorted(self.nodes, key=lambda n: (n["x"], rank.get(n["id"], 0)))
+            for i, a in enumerate(row):
+                for b in row[i + 1:]:
+                    if b["x"] - a["x"] >= CARD_W + 20:
+                        break
+                    if abs(b["y"] - a["y"]) < CARD_H:
+                        b["x"] = a["x"] + CARD_W + 20
+                        moved.add(b["id"])
+                        changed = True
+            if not changed:
+                break
+        return sorted(moved)
 
     def auto_layout(self) -> None:
         """経路の深さ(最長経路の段数)で列、Branchの並び順で行を決めて配置する。

@@ -61,9 +61,14 @@ export type CollapsedView = {
   shift: Map<string, number>;
 };
 
+/** 詰めたあとの列の最小間隔(サーバの自動配置の列幅と同じ。カード幅 + 余白) */
+export const COLUMN_STEP = 260;
+
 /**
  * まとめたことで空になった列(x座標)を詰める。
- * 他の行に表示中のノードがある列は残すので、並行する経路と重ならない。
+ * 表示中のノードがある列どうしの間に空き列があれば、その間隔を COLUMN_STEP まで縮める
+ * (元の間隔がそれより狭ければそのまま)。並び順は変えず、前の列のカードと重ならない。
+ * 他の行に表示中のノードがある列は残すので、並行する経路とも重ならない。
  */
 export function collapseView(nodes: GNode[], runs: Run[]): CollapsedView {
   const hidden = new Map<string, string>();
@@ -75,15 +80,27 @@ export function collapseView(nodes: GNode[], runs: Run[]): CollapsedView {
   const col = (n: GNode) => Math.round(n.x);
   const columns = [...new Set(nodes.map(col))].sort((a, b) => a - b);
   const occupied = new Set(nodes.filter((n) => !hidden.has(n.id)).map(col));
-  // 各列より左にある空き列の幅の合計
-  const offset = new Map<number, number>();
-  let acc = 0;
-  columns.forEach((c, i) => {
-    offset.set(c, acc);
-    if (!occupied.has(c) && i > 0) acc += c - columns[i - 1];
-  });
+  const newX = new Map<number, number>();
+  let prev: number | null = null;
+  let vacantBetween = false;
+  for (const c of columns) {
+    if (!occupied.has(c)) {
+      if (prev !== null) vacantBetween = true;
+      continue;
+    }
+    if (prev === null) newX.set(c, c);
+    else {
+      const gap = vacantBetween ? Math.min(c - prev, COLUMN_STEP) : c - prev;
+      newX.set(c, newX.get(prev)! + gap);
+    }
+    prev = c;
+    vacantBetween = false;
+  }
   const shift = new Map<string, number>();
-  for (const n of nodes) if (offset.get(col(n))) shift.set(n.id, offset.get(col(n))!);
+  for (const n of nodes) {
+    const nx = newX.get(col(n));
+    if (nx !== undefined && nx !== col(n)) shift.set(n.id, col(n) - nx);
+  }
   // 区間の先頭ノード自身も hidden 扱いにする(区間カードが代わりに表示される)
   for (const id of heads) hidden.set(id, runs.find((r) => r.nodes[0] === id)!.id);
   return { hidden, shift };
