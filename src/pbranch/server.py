@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,15 @@ from .edit import EditSession
 from .export import export_branch
 from .project import Project, ProjectError
 
-WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+def _web_dist() -> Path:
+    """GUIの場所。Macアプリに同梱したもの(pbranch/web) → 開発中のリポジトリ(web/dist)の順に探す。"""
+    if os.environ.get("PBRANCH_WEB_DIST"):
+        return Path(os.environ["PBRANCH_WEB_DIST"])
+    bundled = Path(__file__).resolve().parent / "web"
+    return bundled if (bundled / "index.html").exists() else Path(__file__).resolve().parents[2] / "web" / "dist"
+
+
+WEB_DIST = _web_dist()
 
 
 def create_app(project_root: str | Path) -> FastAPI:

@@ -8,16 +8,24 @@ import Cocoa
 import UniformTypeIdentifiers
 import WebKit
 
-// MARK: - pbranch コマンドの場所
+// MARK: - pbranch の起動方法
 
-func pbranchExecutable() -> String? {
+/// 同梱の Python(Contents/Resources/python)があればそれで `python -m pbranch` を動かす(全部入りのアプリ)。
+/// 無ければ(開発用ビルド) インストール済みの pbranch コマンドを使う。
+func pbranchCommand() -> (exe: String, args: [String])? {
+    if let res = Bundle.main.resourcePath {
+        let py = res + "/python/bin/python3"
+        if FileManager.default.isExecutableFile(atPath: py) {
+            return (py, ["-I", "-B", "-u", "-m", "pbranch"])  // -I は環境変数を見ないので -B(.pyc を書かない) -u(出力を溜めない) を直接渡す
+        }
+    }
     var candidates: [String] = []
     if let fromPlist = Bundle.main.object(forInfoDictionaryKey: "PBranchCLI") as? String, !fromPlist.isEmpty {
         candidates.append(fromPlist)
     }
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     candidates += ["\(home)/.local/bin/pbranch", "/opt/homebrew/bin/pbranch", "/usr/local/bin/pbranch"]
-    return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }.map { ($0, []) }
 }
 
 /// 開いたファイルに対応するプロジェクトのパス(pbranch open と同じ決め方: 発表.pptx → 発表.pbranch)
@@ -70,14 +78,16 @@ final class ProjectWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
     """
 
     private func start(file: URL) {
-        guard let exe = pbranchExecutable() else {
+        guard let cmd = pbranchCommand() else {
             fail("pbranch コマンドが見つかりません。kasane のフォルダで `uv tool install -e .` を実行してください。")
             return
         }
-        process.executableURL = URL(fileURLWithPath: exe)
-        process.arguments = ["open", file.path, "--no-browser"]
+        process.executableURL = URL(fileURLWithPath: cmd.exe)
+        process.arguments = cmd.args + ["open", file.path, "--no-browser"]
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"  // アプリの中に .pyc を書かない(署名が崩れる)
+        for k in ["PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"] { env.removeValue(forKey: k) }
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
         process.environment = env
         let pipe = Pipe()

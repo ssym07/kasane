@@ -272,11 +272,16 @@ pbranch open ~/Documents/発表.pptx
 ### Macアプリ（Kasane）
 
 ```sh
-./mac/build.sh     # Kasane.app をビルドして /Applications に入れる（上の uv tool install の後に）
+./mac/build.sh                # 全部入りの Kasane.app をビルドして /Applications に入れる
+./mac/build.sh --no-install   # mac/build/Kasane.app を作るだけ
+./mac/build.sh --dev          # 同梱せず、uv tool install した pbranch を使う（開発用）
 ```
 
+- 全部入りのアプリは、Python（uv が管理する配布用 Python）・pbranch と依存ライブラリ・GUI（web/dist）を `Contents/Resources/python` に同梱する。他のMacに Python や uv が無くても動く（約120MB、ビルドしたMacと同じCPU向け）。ビルドには uv・pnpm・Xcode（swiftc）が必要。
+- 署名は ad-hoc なので、他のMacで開くときは初回だけ右クリック →「開く」が必要。普通に開けるようにするには Developer ID での署名と公証が要る（未対応）。
+
 - PPTXを右クリック →「このアプリで開く」→ Kasane、またはPPTX（か `.pbranch`）を Kasane のアイコンにドラッグ&ドロップで開く。単体で起動するとファイルを選ぶ画面が出る。
-- 資料ごとにウィンドウが開き、裏で `pbranch open` を起動してその画面を表示する。ウィンドウを閉じる（アプリを終了する）とサーバも止まる。同じプロジェクトを2回開いても、既にあるウィンドウが前に出るだけ。
+- 資料ごとにウィンドウが開き、裏で同梱の Python から `pbranch open` を起動してその画面を表示する。ウィンドウを閉じる（アプリを終了する）とサーバも止まる。同じプロジェクトを2回開いても、既にあるウィンドウが前に出るだけ。
 - PPTXをダブルクリックしたときの既定のアプリ（PowerPoint）は変えない。
 - 書き出したファイルのダウンロードは「ダウンロード」フォルダへ。名前の入力や確認はMacのダイアログで出る。
 - ソースは `mac/`（`main.swift`: アプリ本体、`Info.plist`: 開けるファイルの種類、`make_icon.swift`: アイコン）。Xcode（swiftc）が必要。
