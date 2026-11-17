@@ -1,0 +1,9 @@
+__pycache__/
+.venv/
+*.pbranch/
+pbranch-spike/*.pptx
+web/node_modules/
+web/dist/
+.DS_Store
+~$*
+*.tsbuildinfo
