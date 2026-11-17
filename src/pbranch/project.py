@@ -13,6 +13,8 @@
   graph.json           ノード(スライド参照・座標)
   branches.json        Branch(ノード列)
   exports/             書き出したPPTXと、その対応表(*.export.json)
+  edit-session.json    PowerPointで編集中のときだけ存在する(edit.py)
+  layers/, assets/     図形単位レイヤー(layer.py)
 """
 from __future__ import annotations
 
@@ -22,8 +24,10 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .deck import assign_ids, new_id
-from .opc import Package
+from lxml import etree
+
+from .deck import RID, RT_SLIDE, assign_ids, clone_slide, new_id, slide_refs
+from .opc import NS, RT, Package, qn
 
 FORMAT = "pbranch/0.1"
 BRANCH_NAME = re.compile(r"^[^\s/\\:*?\"<>|][^/\\:*?\"<>|]{0,63}$")
@@ -96,6 +100,15 @@ class Project:
     @property
     def base_path(self) -> Path:
         return self.root / "slides/base.pptx"
+
+    @property
+    def editing(self) -> bool:
+        """PowerPointでBaseを編集中か。編集中にアプリ側でBaseを変えると、次の保存で上書きされてしまう。"""
+        return (self.root / "edit-session.json").exists()
+
+    def _guard_base(self) -> None:
+        if self.editing:
+            raise ProjectError("PowerPointで編集中です。編集を終了してから操作してください。")
 
     # ------------------------------------------------------------------ lookup
     def slide(self, sid: str) -> dict | None:
@@ -334,7 +347,7 @@ class Project:
         return out
 
     # ------------------------------------------------------------------ base sync
-    def sync_base(self, pptx: str | Path, allow_delete: bool = False) -> dict:
+    def sync_base(self, pptx: str | Path, allow_delete: bool = False, hints: dict | None = None) -> dict:
         """PowerPointで編集したBase資料(全スライドを書き出したもの)を読み戻してBaseを更新する。
 
         新しいスライドはどのBranchにも属さないノードとして追加する。
@@ -342,7 +355,7 @@ class Project:
         (Branchの書き出し物を誤って読み戻した場合の事故防止)。
         """
         pkg = Package.open(pptx)
-        registry, report = assign_ids(pkg, self.slides)
+        registry, report = assign_ids(pkg, self.slides, hints)
         if report.deleted_slides and not allow_delete:
             raise ProjectError(
                 "%d枚のスライドがBaseから消えます(%s)。Branchの書き出し物ではなくBase全体を読み戻してください。"
@@ -360,6 +373,358 @@ class Project:
         self.save()
         return report.as_dict()
 
+    def _place(self, branch: str | None, after: str | None, new_nodes: list[str]) -> None:
+        """新しいノードを branch の after の直後(after が経路に無ければ末尾)に入れる。"""
+        if not branch:
+            return
+        seq = self.branch(branch)["nodes"]
+        i = seq.index(after) + 1 if after in seq else len(seq)
+        self.set_branch_nodes(branch, seq[:i] + new_nodes + seq[i:])
+
+    def _commit_base(self, pkg: Package, fn) -> dict:
+        """Base のパッケージを確定し(ID付与)、fn(登録簿の照合結果) でノード・経路を更新する。
+
+        どこかで失敗したら Base もプロジェクトも元のまま。
+        """
+        registry, report = assign_ids(pkg, self.slides)
+        snapshot = json.dumps([self.slides, self.nodes, self.branches])
+        self.slides = registry
+        try:
+            result = fn(report)
+            self.check()
+        except Exception:
+            self.slides, self.nodes, self.branches = json.loads(snapshot)
+            raise
+        shutil.copyfile(self.base_path, self.root / "slides/base.prev.pptx")
+        pkg.save(self.base_path)
+        self.save()
+        return result
+
+    def _node_pos(self, after: str | None, slide_id: str | None = None) -> tuple:
+        anchor = self.node(after) if after else next((n for n in self.nodes if n["slide"] == slide_id), None)
+        if anchor is None:
+            return None, None
+        return anchor["x"] + X_STEP, anchor["y"] + Y_STEP * 0.75
+
+    def duplicate_slide(self, slide_id: str, branch: str | None = None, after: str | None = None) -> dict:
+        """Base内でスライドを複製し(元の直後に置く)、新しいノードを作る。
+
+        branch を指定すると、その経路の after ノードの直後(after が無ければ末尾)に入れる。
+        返り値: {"slide": 新スライドID, "node": 新ノードID}
+        """
+        self._guard_base()
+        rec = self.slide(slide_id)
+        if rec is None:
+            raise ProjectError("スライドがありません: %s" % slide_id)
+        pkg = Package.open(self.base_path)
+        ref = next((r for r in slide_refs(pkg) if r.sld_id == rec["sldId"]), None)
+        if ref is None:
+            raise ProjectError("Base資料にスライド %s が見つかりません" % slide_id)
+        from .merge import insert_slide
+
+        insert_slide(pkg, clone_slide(pkg, ref.part), ref.sld_id)
+        x, y = self._node_pos(after, slide_id)
+
+        def fn(report):
+            new_slide = next(i for i, src in report.duplicated_slides if src == slide_id)
+            node = self.add_node(new_slide, x, y)
+            self._place(branch, after, [node["id"]])
+            return {"slide": new_slide, "node": node["id"]}
+
+        return self._commit_base(pkg, fn)
+
+    def layouts(self) -> list[dict]:
+        from .merge import layouts
+
+        return layouts(Package.open(self.base_path))
+
+    def add_blank_slide(self, layout: str | None = None, title: str = "", branch: str | None = None,
+                        after: str | None = None) -> dict:
+        """レイアウトから空のスライドを作り、新しいノードとして branch の after の直後(無ければ末尾)に入れる。
+
+        Base内では after ノードのスライドの直後(無ければ末尾)に置く。
+        layout: レイアウトのパート名か名前。省略時は「タイトルのみ」相当、無ければ先頭。
+        """
+        from .merge import blank_slide_xml, insert_slide, layouts
+
+        self._guard_base()
+        pkg = Package.open(self.base_path)
+        ls = layouts(pkg)
+        if not ls:
+            raise ProjectError("レイアウトがありません")
+        lay = next((l for l in ls if layout in (l["part"], l["name"])), None) if layout else \
+            next((l for l in ls if l["type"] == "titleOnly"), ls[0])
+        if lay is None:
+            raise ProjectError("レイアウトがありません: %s" % layout)
+        part = pkg.unique_name("ppt/slides/slide%d.xml")
+        pkg.add_part(part, blank_slide_xml(pkg, lay["part"], title), "application/vnd.openxmlformats-officedocument.presentationml.slide+xml")
+        rels = pkg.rels(part)
+        rels.add(RT + "slideLayout", lay["part"])
+        pkg.set_rels(rels)
+        after_slide = self.slide(self.node(after)["slide"]) if after else None
+        sld = insert_slide(pkg, part, after_slide["sldId"] if after_slide else None)
+        x, y = self._node_pos(after)
+
+        def fn(report):
+            new_slide = next(s["id"] for s in self.slides if s["sldId"] == sld)
+            node = self.add_node(new_slide, x, y)
+            self._place(branch, after, [node["id"]])
+            return {"slide": new_slide, "node": node["id"]}
+
+        return self._commit_base(pkg, fn)
+
+    def sync_branch(self, branch: str, pptx: str | Path, export_map: list[dict], hints: dict | None = None) -> dict:
+        """Branchの経路だけを書き出してPowerPointで編集したものを読み戻す。
+
+        - 既存スライドの修正はBaseに反映する。
+        - PowerPointで追加・複製したスライドはBaseに加え、その位置でBranchに入れる。
+        - 並べ替えはBranchの順序に、削除はBranchから外すことに反映する(Baseからは消さない)。
+        export_map: 書き出し時の [{"sldId", "node", "slide"}](export.json)。
+        hints: {"slides": {編集ファイルのsldId: スライドID}, "shapes": {...}, "nodes": {スライドID: ノードID}}
+            前回の読み戻しで振ったID(開いたまま保存した場合用)。
+        返り値の "assigned_slides" / "assigned_shapes" / "assigned_nodes" を次回の hints に足す。
+        """
+        from .merge import Importer, insert_slide
+
+        hints = hints or {}
+        h_slides, h_shapes, h_nodes = hints.get("slides", {}), hints.get("shapes", {}), hints.get("nodes", {})
+        b = self.branch(branch)
+        ed = Package.open(pptx)
+        base = Package.open(self.base_path)
+        known = {s["id"]: s for s in self.slides}
+        base_part = {r.sld_id: r.part for r in slide_refs(base)}
+        exported = {m["sldId"]: m for m in export_map}
+
+        from .deck import TAG_SLIDE, read_tags, write_tag
+
+        # 1. 編集ファイルの各スライドが、どのスライド(または新規)か
+        entries, seen = [], set()
+        for ref in slide_refs(ed):
+            tag = h_slides.get(ref.sld_id) or read_tags(ed, ref.part, ed.xml(ref.part).find("p:cSld", NS)).get(TAG_SLIDE)
+            exp = exported.get(ref.sld_id)
+            if tag in known and tag not in seen:
+                entries.append({"ref": ref, "kind": "known", "slide": tag})
+                seen.add(tag)
+            elif tag in seen and exp and exp["slide"] == tag:
+                entries.append({"ref": ref, "kind": "repeat", "slide": tag})  # 同じスライドを2回通す経路
+            else:
+                entries.append({"ref": ref, "kind": "new", "slide": None})
+
+        # 2. Base に取り込む(既存は置き換え、新規は直前のスライドの後ろに挿入)
+        imp = Importer(ed, base)
+        slide_map = {}
+        for e in entries:
+            if e["kind"] != "new":
+                slide_map[e["ref"].part] = base_part[known[e["slide"]]["sldId"]]
+        for e in entries:
+            if e["kind"] == "new":
+                e["part"] = base.unique_name("ppt/slides/slide%d.xml")
+                base.parts[e["part"]] = b""  # 名前を確保
+                slide_map[e["ref"].part] = e["part"]
+        prev_sld = None
+        for e in entries:
+            if e["kind"] == "known":
+                part = slide_map[e["ref"].part]
+                imp.slide(e["ref"].part, part, slide_map)
+                root = base.xml(part)  # 開いたままのファイルにはタグが無いことがある
+                csld = root.find("p:cSld", NS)
+                if read_tags(base, part, csld).get(TAG_SLIDE) != e["slide"]:
+                    rels = base.rels(part)
+                    write_tag(base, part, rels, csld, TAG_SLIDE, e["slide"])
+                    base.set_rels(rels)
+                    base.set_xml(part, root)
+                prev_sld = known[e["slide"]]["sldId"]
+            elif e["kind"] == "new":
+                imp.slide(e["ref"].part, e["part"], slide_map)
+                root = base.xml(e["part"])  # 複製元のスライドIDタグは外す(新しいIDを振らせる)
+                for t in root.findall("p:cSld/p:custDataLst", NS):
+                    t.getparent().remove(t)
+                base.set_xml(e["part"], root)
+                e["base_sld"] = insert_slide(base, e["part"], prev_sld)
+                prev_sld = e["base_sld"]
+            # repeat: 2回目以降の出現は取り込まない(1回目の内容が正)
+
+        # 図形IDのヒントを Base 側の sldId に読み替える
+        to_base = {e["ref"].sld_id: (e.get("base_sld") or known[e["slide"]]["sldId"]) for e in entries if e["kind"] != "repeat"}
+        from_base = {v: k for k, v in to_base.items()}
+        shape_hints = {}
+        for key, sid in h_shapes.items():
+            s, cnv = key.split(":")
+            if s in to_base:
+                shape_hints["%s:%s" % (to_base[s], cnv)] = sid
+        # 前回振ったスライドIDは、今回 known として扱われ、タグ無しでも Base 側の sldId で引き継がれる
+        registry, report = assign_ids(base, self.slides, {"slides": {}, "shapes": shape_hints})
+
+        def fn(_):
+            nonlocal registry
+            self.slides = registry
+            assigned_nodes = {}
+            path = []
+            branch_nodes = set(b["nodes"])
+            for e in entries:
+                if e["kind"] == "new":
+                    sid = next(s["id"] for s in registry if s["sldId"] == e["base_sld"])
+                    e["slide"] = sid
+                    nid = None
+                else:
+                    sid = e["slide"]
+                    exp = exported.get(e["ref"].sld_id)
+                    nid = exp["node"] if exp and exp.get("node") and exp["slide"] == sid else h_nodes.get(sid)
+                    if nid and not any(n["id"] == nid for n in self.nodes):
+                        nid = None
+                    if nid is None:
+                        nid = next((x for x in b["nodes"] if self.node(x)["slide"] == sid and x not in path), None)
+                if nid is None or nid in path:
+                    x, y = self._node_pos(path[-1] if path else None)
+                    nid = self.add_node(sid, x, y)["id"]
+                    assigned_nodes[sid] = nid
+                path.append(nid)
+            self.set_branch_nodes(branch, path)
+            return {
+                "branch": branch,
+                "new_slides": [e["slide"] for e in entries if e["kind"] == "new"],
+                "removed_from_branch": [n for n in branch_nodes if n not in path],
+                "new_shapes": report.new_shapes,
+                "duplicated_shapes": report.duplicated_shapes,
+                "assigned_slides": {from_base[k]: v for k, v in report.assigned_slides.items() if k in from_base},
+                "assigned_shapes": {"%s:%s" % (from_base[k.split(":")[0]], k.split(":")[1]): v
+                                    for k, v in report.assigned_shapes.items() if k.split(":")[0] in from_base},
+                "assigned_nodes": assigned_nodes,
+            }
+
+        snapshot = json.dumps([self.slides, self.nodes, self.branches])
+        try:
+            result = fn(None)
+            self.check()
+        except Exception:
+            self.slides, self.nodes, self.branches = json.loads(snapshot)
+            raise
+        shutil.copyfile(self.base_path, self.root / "slides/base.prev.pptx")
+        base.save(self.base_path)
+        self.save()
+        return result
+
+    # ------------------------------------------------------------------ layers
+    @property
+    def layer_store(self):
+        from .layer import LayerStore
+
+        return LayerStore(self.root)
+
+    def layers(self) -> list[dict]:
+        return self.layer_store.index()
+
+    def layer(self, key: str) -> dict:
+        """IDか名前でレイヤーを引く。"""
+        m = next((l for l in self.layers() if key in (l["id"], l["name"])), None)
+        if m is None:
+            raise ProjectError("レイヤーがありません: %s" % key)
+        return m
+
+    def create_layer(self, name: str) -> dict:
+        self._guard_base()
+        name = name.strip()
+        if not BRANCH_NAME.match(name):
+            raise ProjectError("レイヤー名が不正です: %r" % name)
+        index = self.layers()
+        if any(l["name"] == name for l in index):
+            raise ProjectError("同名のレイヤーがあります: %s" % name)
+        used = {l.get("color") for l in index}
+        palette = COLORS[::-1]
+        meta = {"id": new_id("l-", {l["id"] for l in index}), "name": name,
+                "color": next((c for c in palette if c not in used), palette[len(index) % len(palette)])}
+        self.layer_store.save_index(index + [meta])
+        self.layer_store.save(meta["id"], {"format": "pbranch-layer/1", "slides": {}})
+        return meta
+
+    def rename_layer(self, key: str, new: str) -> None:
+        meta = self.layer(key)
+        new = new.strip()
+        if not BRANCH_NAME.match(new) or any(l["name"] == new and l["id"] != meta["id"] for l in self.layers()):
+            raise ProjectError("レイヤー名が不正か重複しています: %r" % new)
+        self.layer_store.save_index([{**l, "name": new} if l["id"] == meta["id"] else l for l in self.layers()])
+
+    def delete_layer(self, key: str) -> None:
+        self._guard_base()
+        meta = self.layer(key)
+        self.layer_store.save_index([l for l in self.layers() if l["id"] != meta["id"]])
+        self.layer_store.remove(meta["id"])
+
+    def shape_hashes(self) -> dict[str, dict[str, str]]:
+        """Baseの図形ハッシュ(見直し判定用)。Baseが変わるまでキャッシュする。"""
+        from .layer import base_hashes
+
+        st = self.base_path.stat()
+        stamp = [st.st_mtime_ns, st.st_size]
+        cache = self.root / "slides/shape-hashes.json"
+        if cache.exists():
+            c = json.loads(cache.read_text(encoding="utf-8"))
+            if c.get("stamp") == stamp:
+                return c["hashes"]
+        hashes = base_hashes(Package.open(self.base_path))
+        _write(cache, {"stamp": stamp, "hashes": hashes})
+        return hashes
+
+    def layer_summary(self, meta: dict, hashes: dict | None = None) -> dict:
+        from .layer import stale_of
+
+        data = self.layer_store.load(meta["id"])
+        counts = {"replaced": 0, "added": 0, "removed": 0}
+        for spec in data["slides"].values():
+            for o in spec["order"]:
+                if "own" in o:
+                    counts["replaced" if "base_hash" in o else "added"] += 1
+            counts["removed"] += len(spec.get("removed", []))
+        stale = stale_of(self.layer_store, meta["id"], hashes if hashes is not None else self.shape_hashes())
+        for x in stale:
+            s = self.slide(x["slide"])
+            x["shape_name"] = (s or {}).get("names", {}).get(x["shape"] or "", "")
+        return {**meta, "changed_slides": sorted(data["slides"]), "counts": counts, "stale": stale}
+
+    def sync_layer(self, key: str, pptx: str | Path, hints: dict | None = None, scope: set[str] | None = None) -> dict:
+        """PowerPointで編集したレイヤー(全スライド)を読み戻し、Baseとの図形単位の差分として保存する。"""
+        from .layer import extract
+
+        meta = self.layer(key)
+        used = {h for s in self.slides for h in s["shapes"]}
+        for m in self.layers():
+            for spec in self.layer_store.load(m["id"])["slides"].values():
+                used |= {o["own"] for o in spec["order"] if "own" in o}
+        report = extract(self.layer_store, meta["id"], Package.open(self.base_path), Package.open(pptx), used, hints, scope)
+        self.save()  # 更新時刻を進めてGUIに知らせる
+        return report
+
+    def layer_summaries(self) -> list[dict]:
+        metas = self.layers()
+        if not metas:
+            return []
+        hashes = self.shape_hashes()
+        return [self.layer_summary(m, hashes) for m in metas]
+
+    def resolve_stale(self, key: str, slide_id: str, shape_id: str, action: str) -> None:
+        """見直し対象の図形を、accept=今のBaseを確認済みにする / revert=レイヤーの置き換えをやめてBaseに戻す。"""
+        self._guard_base()
+        meta = self.layer(key)
+        data = self.layer_store.load(meta["id"])
+        spec = data["slides"].get(slide_id)
+        entry = next((o for o in (spec or {}).get("order", []) if o.get("own") == shape_id and "base_hash" in o), None)
+        if entry is None:
+            raise ProjectError("見直し対象の図形がありません")
+        cur = self.shape_hashes().get(slide_id, {}).get(shape_id)
+        if action == "accept":
+            if cur is None:
+                entry.pop("base_hash")  # Baseから消えた: レイヤーの追加図形として残す
+            else:
+                entry["base_hash"] = cur
+        elif action == "revert":
+            if cur is None:
+                spec["order"].remove(entry)
+            else:
+                spec["order"][spec["order"].index(entry)] = {"base": shape_id}
+        else:
+            raise ProjectError("不明な操作です: %s" % action)
+        self.layer_store.save(meta["id"], data)
+
     def to_dict(self) -> dict:
         return {
             "root": str(self.root),
@@ -369,4 +734,6 @@ class Project:
             "edges": self.edges(),
             "branches": self.branches,
             "issues": self.issues(),
+            "editing": self.editing,
+            "layers": self.layer_summaries(),
         }

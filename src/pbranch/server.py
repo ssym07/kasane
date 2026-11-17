@@ -8,12 +8,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .edit import EditSession
 from .export import export_branch
 from .project import Project, ProjectError
 
@@ -25,6 +27,19 @@ def create_app(project_root: str | Path) -> FastAPI:
     Project(root)  # 存在確認
     app = FastAPI(title="pbranch")
     lock = threading.Lock()
+    session = EditSession(root)
+
+    def watch():
+        """PowerPointでの保存を待ち受けて読み戻す。"""
+        while True:
+            time.sleep(1.0)
+            try:
+                with lock:
+                    session.check()
+            except Exception as e:  # 監視スレッドは止めない
+                print("edit watcher:", e, file=sys.stderr)
+
+    threading.Thread(target=watch, daemon=True).start()
 
     def mutate(fn):
         with lock:
@@ -87,14 +102,30 @@ def create_app(project_root: str | Path) -> FastAPI:
         return mutate(lambda p: p.connect(name, source, target))
 
     @app.post("/api/export")
-    def export(branch: str | None = Body(None, embed=True)):
+    def export(branch: str | None = Body(None), layer: str | None = Body(None)):
         with lock:
             p = Project(root)
             try:
-                out, mapping = export_branch(p, branch)
+                out, mapping = export_branch(p, branch, layer=layer)
             except ProjectError as e:
                 raise HTTPException(400, str(e))
             return {"file": out.name, "path": str(out), "slides": len(mapping)}
+
+    @app.post("/api/layers")
+    def create_layer(name: str = Body(..., embed=True)):
+        return mutate(lambda p: p.create_layer(name))
+
+    @app.patch("/api/layers/{key}")
+    def rename_layer(key: str, new_name: str = Body(..., embed=True)):
+        return mutate(lambda p: p.rename_layer(key, new_name))
+
+    @app.delete("/api/layers/{key}")
+    def delete_layer(key: str):
+        return mutate(lambda p: p.delete_layer(key))
+
+    @app.post("/api/layers/{key}/resolve")
+    def resolve(key: str, slide: str = Body(...), shape: str = Body(...), action: str = Body(...)):
+        return mutate(lambda p: p.resolve_stale(key, slide, shape, action))
 
     @app.get("/api/exports/{name}")
     def download(name: str):
@@ -114,8 +145,53 @@ def create_app(project_root: str | Path) -> FastAPI:
         subprocess.run(["open", str(f)], check=False)
         return {"ok": True}
 
+    @app.post("/api/slides/{sid}/duplicate")
+    def duplicate(sid: str, branch: str | None = Body(None), after: str | None = Body(None)):
+        return mutate(lambda p: p.duplicate_slide(sid, branch, after))
+
+    @app.get("/api/layouts")
+    def get_layouts():
+        return Project(root).layouts()
+
+    @app.post("/api/slides")
+    def add_blank(layout: str | None = Body(None), title: str = Body(""), branch: str | None = Body(None),
+                  after: str | None = Body(None)):
+        return mutate(lambda p: p.add_blank_slide(layout, title, branch, after))
+
+    @app.get("/api/edit")
+    def edit_status():
+        st = session.public()
+        st["project_updated"] = Project(root).manifest.get("updated")
+        return st
+
+    @app.post("/api/edit/start")
+    def edit_start(layer: str | None = Body(None), branch: str | None = Body(None)):
+        with lock:
+            try:
+                return session.start(layer=layer, branch=branch)
+            except ProjectError as e:
+                raise HTTPException(400, str(e))
+
+    @app.post("/api/edit/stop")
+    def edit_stop():
+        with lock:
+            session.check(now=time.time() + 60)  # 終了直前の保存を取りこぼさない
+            session.stop()
+        return Project(root).to_dict()
+
+    @app.post("/api/edit/confirm-delete")
+    def edit_confirm_delete():
+        with lock:
+            try:
+                session.confirm_delete()
+            except ProjectError as e:
+                raise HTTPException(400, str(e))
+        return session.public()
+
     @app.post("/api/sync")
     async def sync(file: UploadFile = File(...), allow_delete: bool = Form(False)):
+        if Project(root).editing:
+            raise HTTPException(400, "PowerPointで編集中です。編集を終了してから読み戻してください。")
         data = await file.read()
         with tempfile.NamedTemporaryFile(suffix=".pptx", delete=False) as tmp:
             tmp.write(data)

@@ -3,6 +3,15 @@ export type GNode = { id: string; slide: string; x: number; y: number };
 export type GEdge = { source: string; target: string; branches: string[] };
 export type Branch = { name: string; color: string; nodes: string[] };
 export type Issue = { level: "warning" | "error"; message: string; node?: string; branch?: string };
+export type Stale = { slide: string; shape: string | null; reason: string; shape_name: string };
+export type Layer = {
+  id: string;
+  name: string;
+  color: string;
+  changed_slides: string[];
+  counts: { replaced: number; added: number; removed: number };
+  stale: Stale[];
+};
 export type Project = {
   root: string;
   manifest: { name: string; updated: string };
@@ -11,7 +20,31 @@ export type Project = {
   edges: GEdge[];
   branches: Branch[];
   issues: Issue[];
+  editing: boolean;
+  layers: Layer[];
   result?: Record<string, unknown>;
+};
+
+export type SyncReport = {
+  new_slides: string[];
+  duplicated_slides: { id: string; from: string }[];
+  deleted_slides: string[];
+  new_shapes: number;
+  duplicated_shapes: number;
+};
+export type EditStatus = {
+  active: boolean;
+  file?: string;
+  started?: string;
+  syncs?: number;
+  last_sync?: string | null;
+  last_report?: SyncReport | null;
+  error?: string | null;
+  needs_confirm?: boolean;
+  layer?: string | null;
+  layer_name?: string | null;
+  branch?: string | null;
+  project_updated?: string;
 };
 
 export class ApiError extends Error {}
@@ -54,8 +87,13 @@ export const api = {
   deleteBranch: (name: string) => call<Project>("DELETE", `/branches/${enc(name)}`),
   connect: (name: string, source: string, target: string) =>
     call<Project>("POST", `/branches/${enc(name)}/connect`, { source, target }),
-  export: (branch: string | null) =>
-    call<{ file: string; path: string; slides: number }>("POST", "/export", { branch }),
+  export: (branch: string | null, layer: string | null) =>
+    call<{ file: string; path: string; slides: number }>("POST", "/export", { branch, layer }),
+  createLayer: (name: string) => call<Project>("POST", "/layers", { name }),
+  renameLayer: (key: string, newName: string) => call<Project>("PATCH", `/layers/${enc(key)}`, { new_name: newName }),
+  deleteLayer: (key: string) => call<Project>("DELETE", `/layers/${enc(key)}`),
+  resolve: (key: string, slide: string, shape: string, action: "accept" | "revert") =>
+    call<Project>("POST", `/layers/${enc(key)}/resolve`, { slide, shape, action }),
   open: (name: string) => call<{ ok: boolean }>("POST", "/open", { name }),
   sync: (file: File, allowDelete: boolean) => {
     const fd = new FormData();
@@ -63,5 +101,14 @@ export const api = {
     fd.append("allow_delete", String(allowDelete));
     return call<Project>("POST", "/sync", fd);
   },
+  duplicate: (slide: string, branch: string | null, after: string | null) =>
+    call<Project>("POST", `/slides/${enc(slide)}/duplicate`, { branch, after }),
+  editStatus: () => call<EditStatus>("GET", "/edit"),
+  editStart: (layer: string | null, branch: string | null) => call<EditStatus>("POST", "/edit/start", { layer, branch }),
+  layouts: () => call<{ part: string; name: string; type: string }[]>("GET", "/layouts"),
+  addBlank: (layout: string | null, title: string, branch: string | null, after: string | null) =>
+    call<Project>("POST", "/slides", { layout, title, branch, after }),
+  editStop: () => call<Project>("POST", "/edit/stop"),
+  editConfirmDelete: () => call<EditStatus>("POST", "/edit/confirm-delete"),
   downloadUrl: (name: string) => `/api/exports/${enc(name)}`,
 };

@@ -18,6 +18,8 @@ from .opc import NS, RT, Package, qn
 TAG_SLIDE = "PB_SLIDE_ID"
 TAG_SHAPE = "PB_SHAPE_ID"
 RT_TAGS = RT + "tags"
+RT_SLIDE = RT + "slide"
+RT_NOTES = RT + "notesSlide"
 CT_TAGS = "application/vnd.openxmlformats-officedocument.presentationml.tags+xml"
 RID = "{%s}id" % NS["r"]
 
@@ -111,6 +113,31 @@ def write_tag(pkg: Package, part: str, rels, owner: etree._Element, name: str, v
     t.set(RID, rid)
 
 
+# ---------------------------------------------------------------------- clone
+def clone_slide(pkg: Package, part: str) -> str:
+    """スライドパートを複製する(ノートがあればノートも複製)。新しいパート名を返す。"""
+    new = pkg.unique_name("ppt/slides/slide%d.xml")
+    pkg.add_part(new, pkg.parts[part], pkg.content_type(part))
+    src_rels = pkg.rels(part)
+    rels = pkg.rels(part)
+    rels.source = new
+    for r in src_rels:
+        if r.type == RT_NOTES and not r.external:
+            notes = pkg.unique_name("ppt/notesSlides/notesSlide%d.xml")
+            pkg.add_part(notes, pkg.parts[r.target], pkg.content_type(r.target))
+            nrels = pkg.rels(r.target)
+            nrels.source = notes
+            for nr in list(nrels):
+                if nr.type == RT_SLIDE:
+                    nrels.retarget(nr.id, new)
+            pkg.set_rels(nrels)
+            rels.retarget(r.id, notes)
+    # Rels の相対パス計算は source のディレクトリ基準なので、同じディレクトリなら Target はそのままでよい
+    pkg.set_rels(rels)
+    return new
+
+
+
 # ---------------------------------------------------------------------- summary
 def slide_text(slide_root: etree._Element) -> tuple[str, list[str]]:
     """GUI表示用に (タイトル, 本文の先頭数行) を返す。"""
@@ -138,6 +165,10 @@ class SyncReport:
     deleted_slides: list[str] = field(default_factory=list)
     new_shapes: int = 0
     duplicated_shapes: int = 0
+    # 今回タグを書き込んだ要素。読み込んだファイル側の sldId / "sldId:cNvPrId" -> 振ったID
+    # (PowerPointで開いたままのファイルには書き込まれないので、次の読み戻しの手がかりに使う)
+    assigned_slides: dict[str, str] = field(default_factory=dict)
+    assigned_shapes: dict[str, str] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
@@ -146,15 +177,22 @@ class SyncReport:
             "deleted_slides": self.deleted_slides,
             "new_shapes": self.new_shapes,
             "duplicated_shapes": self.duplicated_shapes,
+            "assigned_slides": self.assigned_slides,
+            "assigned_shapes": self.assigned_shapes,
         }
 
 
-def assign_ids(pkg: Package, registry: list[dict] | None = None) -> tuple[list[dict], SyncReport]:
+def assign_ids(pkg: Package, registry: list[dict] | None = None, hints: dict | None = None) -> tuple[list[dict], SyncReport]:
     """パッケージ内の全スライド・図形にIDを確定させ、タグを書き込む。
 
     registry: 前回記録した [{"id", "sldId", "shapes": {shapeId: cNvPrId}}]。初回は None。
+    hints: 同じファイルを前回読み戻したときに振ったID {"slides": {sldId: id}, "shapes": {"sldId:cNvPrId": id}}。
+        PowerPointで開いたまま保存を繰り返すと、前回振ったIDがファイル側に無いため、これで引き継ぐ。
+        タグより優先する(複製で写ったタグを上書きするため)。
     返り値: 新しい registry と照合結果。
     """
+    hint_slides = (hints or {}).get("slides", {})
+    hint_shapes = (hints or {}).get("shapes", {})
     registry = registry or []
     known = {s["id"]: s for s in registry}
     shape_owner = {sh: (s["id"], cnv) for s in registry for sh, cnv in s.get("shapes", {}).items()}
@@ -166,7 +204,9 @@ def assign_ids(pkg: Package, registry: list[dict] | None = None) -> tuple[list[d
     for ref in slide_refs(pkg):
         root = pkg.xml(ref.part)
         csld = root.find("p:cSld", NS)
-        slides.append({"ref": ref, "root": root, "csld": csld, "tag": read_tags(pkg, ref.part, csld).get(TAG_SLIDE)})
+        tag = read_tags(pkg, ref.part, csld).get(TAG_SLIDE)
+        hinted = hint_slides.get(ref.sld_id)
+        slides.append({"ref": ref, "root": root, "csld": csld, "tag": hinted or tag, "hinted": bool(hinted and hinted != tag)})
     for s in slides:
         if s["tag"]:
             used_slide_ids.add(s["tag"])
@@ -185,6 +225,8 @@ def assign_ids(pkg: Package, registry: list[dict] | None = None) -> tuple[list[d
                 s["dup_of"] = tag
     for s in slides:
         s.setdefault("id", None)
+        if s["id"] is not None and s["hinted"]:
+            s["dirty"] = True  # ファイル側にはまだタグが無い
         if s["id"] is None:
             s["id"] = new_id("s-", used_slide_ids)
             s["dirty"] = True
@@ -200,7 +242,9 @@ def assign_ids(pkg: Package, registry: list[dict] | None = None) -> tuple[list[d
             if cnv is None or nvpr is None:
                 continue
             tag = read_tags(pkg, s["ref"].part, nvpr).get(TAG_SHAPE)
-            shapes.append({"slide": s, "cnv": cnv, "nvpr": nvpr, "tag": tag})
+            hinted = hint_shapes.get("%s:%s" % (s["ref"].sld_id, cnv.get("id")))
+            shapes.append({"slide": s, "cnv": cnv, "nvpr": nvpr, "tag": hinted or tag, "hinted": bool(hinted and hinted != tag)})
+            tag = hinted or tag
             if tag:
                 used_shape_ids.add(tag)
     sgroups: dict[str, list[dict]] = {}
@@ -219,6 +263,8 @@ def assign_ids(pkg: Package, registry: list[dict] | None = None) -> tuple[list[d
         for sh in group:
             sh["id"] = tag if sh is keeper else None
     for sh in shapes:
+        if sh.get("id") is not None and sh["hinted"]:
+            sh["dirty"] = True
         if sh.get("id") is None:
             if sh["tag"]:
                 report.duplicated_shapes += 1
@@ -228,6 +274,12 @@ def assign_ids(pkg: Package, registry: list[dict] | None = None) -> tuple[list[d
             sh["dirty"] = True
 
     # --- タグの書き込み
+    for s in slides:
+        if s.get("dirty"):
+            report.assigned_slides[s["ref"].sld_id] = s["id"]
+    for sh in shapes:
+        if sh.get("dirty"):
+            report.assigned_shapes["%s:%s" % (sh["slide"]["ref"].sld_id, sh["cnv"].get("id"))] = sh["id"]
     for s in slides:
         part = s["ref"].part
         dirty_shapes = [sh for sh in shapes if sh["slide"] is s and sh.get("dirty")]
@@ -253,5 +305,6 @@ def assign_ids(pkg: Package, registry: list[dict] | None = None) -> tuple[list[d
             "title": title,
             "lines": lines,
             "shapes": {sh["id"]: sh["cnv"].get("id") for sh in shapes if sh["slide"] is s},
+            "names": {sh["id"]: sh["cnv"].get("name", "") for sh in shapes if sh["slide"] is s},
         })
     return new_registry, report

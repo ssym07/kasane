@@ -14,35 +14,11 @@ from pathlib import Path
 
 from lxml import etree
 
-from .deck import RID, slide_refs
+from .deck import RID, clone_slide, slide_refs
 from .opc import NS, RT, Package, qn, rels_path
 from .project import Project, ProjectError
 
 RT_SLIDE = RT + "slide"
-RT_NOTES = RT + "notesSlide"
-
-
-def _clone_slide(pkg: Package, part: str) -> str:
-    """スライドパートを複製する(ノートがあればノートも複製)。新しいパート名を返す。"""
-    new = pkg.unique_name("ppt/slides/slide%d.xml")
-    pkg.add_part(new, pkg.parts[part], pkg.content_type(part))
-    src_rels = pkg.rels(part)
-    rels = pkg.rels(part)
-    rels.source = new
-    for r in src_rels:
-        if r.type == RT_NOTES and not r.external:
-            notes = pkg.unique_name("ppt/notesSlides/notesSlide%d.xml")
-            pkg.add_part(notes, pkg.parts[r.target], pkg.content_type(r.target))
-            nrels = pkg.rels(r.target)
-            nrels.source = notes
-            for nr in list(nrels):
-                if nr.type == RT_SLIDE:
-                    nrels.retarget(nr.id, new)
-            pkg.set_rels(nrels)
-            rels.retarget(r.id, notes)
-    # Rels の相対パス計算は source のディレクトリ基準なので、同じディレクトリなら Target はそのままでよい
-    pkg.set_rels(rels)
-    return new
 
 
 def build_branch_package(base: Package, path: list[tuple[str, str]]) -> tuple[Package, list[dict]]:
@@ -82,7 +58,7 @@ def build_branch_package(base: Package, path: list[tuple[str, str]]) -> tuple[Pa
             e = old_entries[ref.sld_id]
             part = ref.part
         else:  # 同じスライドを2回目以降に通る: パートを複製
-            part = _clone_slide(pkg, ref.part)
+            part = clone_slide(pkg, ref.part)
             used_parts.add(part)
             max_sld += 1
             rid = prels.add(RT_SLIDE, part)
@@ -154,9 +130,20 @@ def build_branch_package(base: Package, path: list[tuple[str, str]]) -> tuple[Pa
     return pkg, mapping
 
 
-def export_branch(project: Project, branch: str | None, out: str | Path | None = None) -> tuple[Path, list[dict]]:
-    """Branch を書き出す。branch=None ならBase全体(全スライド、編集・読み戻し用)。"""
+def export_branch(project: Project, branch: str | None, out: str | Path | None = None,
+                  layer: str | None = None) -> tuple[Path, list[dict]]:
+    """Branch を書き出す。branch=None ならBase全体(全スライド、編集・読み戻し用)。
+
+    layer を指定すると、そのレイヤーを重ねてから経路を切り出す(Branch × Layer)。
+    """
     base = Package.open(project.base_path)
+    stale: list[dict] = []
+    layer_meta = None
+    if layer:
+        from .layer import apply
+
+        layer_meta = project.layer(layer)
+        stale = apply(project.layer_store, layer_meta["id"], base)
     if branch is None:
         path = [(None, s["id"]) for s in project.slides]
         label = "base"
@@ -165,6 +152,8 @@ def export_branch(project: Project, branch: str | None, out: str | Path | None =
         if not path:
             raise ProjectError("Branch %s にスライドがありません" % branch)
         label = branch
+    if layer_meta:
+        label += "-" + layer_meta["name"]
     pkg, mapping = build_branch_package(base, path)
     if out is None:
         safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in label)
@@ -174,6 +163,8 @@ def export_branch(project: Project, branch: str | None, out: str | Path | None =
     pkg.save(out)
     record = {
         "branch": branch,
+        "layer": layer_meta["id"] if layer_meta else None,
+        "stale": stale,
         "file": out.name,
         "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "slides": mapping,

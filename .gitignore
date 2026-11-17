@@ -2,6 +2,7 @@ __pycache__/
 .venv/
 *.pbranch/
 pbranch-spike/*.pptx
+pbranch-spike/*.ppt
 web/node_modules/
 web/dist/
 .DS_Store

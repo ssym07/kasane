@@ -42,3 +42,46 @@ def test_api_roundtrip(tmp_path, deck):
     assert next(b for b in d["branches"] if b["name"] == "dev")["nodes"] == [n[0]]
     d = c.delete("/api/branches/dev").json()
     assert [b["name"] for b in d["branches"]] == ["main"]
+
+
+def test_api_duplicate_and_edit_guard(tmp_path, deck):
+    from pbranch.edit import EditSession
+
+    p = Project.create(tmp_path / "p.pbranch", deck)
+    c = TestClient(create_app(p.root))
+    n = [x["id"] for x in p.nodes]
+    d = c.post("/api/slides/%s/duplicate" % p.slides[0]["id"], json={"branch": "main", "after": n[0]}).json()
+    assert len(d["slides"]) == 6 and d["branches"][0]["nodes"][1] == d["result"]["node"]
+    assert c.get("/api/edit").json()["active"] is False
+
+    EditSession(p.root).start(open_app=False)
+    st = c.get("/api/edit").json()
+    assert st["active"] and "hints" not in st
+    assert c.post("/api/slides/%s/duplicate" % p.slides[0]["id"], json={}).status_code == 400
+    assert c.get("/api/project").json()["editing"] is True
+    d = c.post("/api/edit/stop").json()
+    assert d["editing"] is False
+
+
+def test_api_layers(tmp_path, deck):
+    p = Project.create(tmp_path / "p.pbranch", deck)
+    c = TestClient(create_app(p.root))
+    d = c.post("/api/layers", json={"name": "English"}).json()
+    assert d["layers"][0]["name"] == "English" and d["layers"][0]["stale"] == []
+    assert c.post("/api/layers", json={"name": "English"}).status_code == 400
+    r = c.post("/api/export", json={"branch": "main", "layer": "English"}).json()
+    assert r["file"].endswith("main-English.pptx")
+    d = c.patch("/api/layers/English", json={"new_name": "EN"}).json()
+    assert d["layers"][0]["name"] == "EN"
+    d = c.delete("/api/layers/EN").json()
+    assert d["layers"] == []
+
+
+def test_api_blank_slide(tmp_path, deck):
+    p = Project.create(tmp_path / "p.pbranch", deck)
+    c = TestClient(create_app(p.root))
+    lay = c.get("/api/layouts").json()
+    assert lay and {"part", "name", "type"} <= set(lay[0])
+    n = [x["id"] for x in p.nodes]
+    d = c.post("/api/slides", json={"layout": lay[0]["name"], "title": "T", "branch": "main", "after": n[0]}).json()
+    assert d["branches"][0]["nodes"][1] == d["result"]["node"] and len(d["slides"]) == 6

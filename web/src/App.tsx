@@ -10,8 +10,8 @@ import {
   type Connection,
   type OnNodeDrag,
 } from "@xyflow/react";
-import { api, ApiError, type Project } from "./api";
-import { RunNode, SlideNode, type RunFlowNode, type SlideFlowNode, type Step } from "./SlideNode";
+import { api, ApiError, type EditStatus, type Project } from "./api";
+import { RunNode, SlideNode, type LayerMark, type RunFlowNode, type SlideFlowNode, type Step } from "./SlideNode";
 import { BranchEdge, type BranchFlowEdge } from "./BranchEdge";
 import { collapseView, findRuns } from "./collapse";
 
@@ -42,6 +42,10 @@ export default function App() {
   const canvasRef = useRef<HTMLDivElement>(null);
   const homed = useRef(false);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
+  const [edit, setEdit] = useState<EditStatus>({ active: false });
+  const [layerId, setLayerId] = useState<string | null>(null); // null = Base（共通）
+  const [blankForm, setBlankForm] = useState<{ layouts: { part: string; name: string; type: string }[]; layout: string; title: string } | null>(null);
+  const moreMenu = useRef<HTMLDetailsElement>(null);
   const { screenToFlowPosition, fitView, setViewport, setCenter, getZoom } = useReactFlow();
 
   const run = useCallback(async (fn: () => Promise<Project | void>) => {
@@ -63,6 +67,52 @@ export default function App() {
     run(() => api.project());
   }, [run]);
 
+  // PowerPointで編集中は状態を定期的に確認し、読み戻されたらプロジェクトを読み直す
+  const editing = !!project?.editing || edit.active;
+  const lastUpdated = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    lastUpdated.current = project?.manifest.updated;
+  }, [project]);
+  useEffect(() => {
+    if (!editing) return;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const st = await api.editStatus();
+        if (!alive) return;
+        setEdit(st);
+        if (st.project_updated && st.project_updated !== lastUpdated.current) {
+          lastUpdated.current = st.project_updated;
+          const p = await api.project();
+          if (alive) setProject(p);
+          if (st.last_report) setNotice(syncSummary(st.last_report as unknown as Record<string, unknown>));
+        }
+      } catch {
+        /* 次の周期で再試行 */
+      }
+    };
+    tick();
+    const t = setInterval(tick, 1500);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [editing]);
+
+  /** branch=null ならBase全体 */
+  const startEdit = (branch: string | null) =>
+    run(async () => {
+      setEdit(await api.editStart(layerId, branch));
+      setNotice(null);
+      return api.project();
+    });
+  const stopEdit = () =>
+    run(async () => {
+      const p = await api.editStop();
+      setEdit({ active: false });
+      return p;
+    });
+
   // 選択中のBranchが消えたら先頭へ
   useEffect(() => {
     if (!project) return;
@@ -72,6 +122,23 @@ export default function App() {
   const slideIndex = useMemo(() => new Map(project?.slides.map((s, i) => [s.id, { ...s, order: i + 1 }])), [project]);
   const nodeById = useMemo(() => new Map(project?.nodes.map((n) => [n.id, n])), [project]);
   const activeBranch = project?.branches.find((b) => b.name === active) ?? null;
+  const layer = project?.layers.find((l) => l.id === layerId) ?? null;
+
+  // 選択中のレイヤーが消えたらBaseへ
+  useEffect(() => {
+    if (project && layerId && !project.layers.some((l) => l.id === layerId)) setLayerId(null);
+  }, [project, layerId]);
+
+  /** スライドごとのレイヤー差分の印 */
+  const layerMarkOf = useMemo(() => {
+    if (!layer) return () => null as LayerMark;
+    const changed = new Set(layer.changed_slides);
+    const stale = new Set(layer.stale.map((x) => x.slide));
+    return (slideIds: string[]): LayerMark =>
+      slideIds.some((id) => changed.has(id))
+        ? { name: layer.name, color: layer.color, stale: slideIds.some((id) => stale.has(id)) }
+        : null;
+  }, [layer]);
 
   // 一本道の区間(展開したもの以外)をまとめる
   const runs = useMemo(() => (project ? findRuns(project) : []), [project]);
@@ -116,6 +183,7 @@ export default function App() {
             steps: steps.get(n.id) ?? [],
             inActive: inActive(n.id),
             activeColor: activeBranch?.color ?? null,
+            layer: layerMarkOf([n.slide]),
             collapse: (() => {
               const r = runs.find((x) => x.nodes[0] === n.id && expanded.has(x.id));
               return r ? { count: r.nodes.length, onCollapse: () => collapseRun(r.id) } : undefined;
@@ -143,12 +211,13 @@ export default function App() {
             steps: firstSteps.map((x) => ({ ...x, index: `${x.index}–${lastSteps.get(x.branch) ?? "?"}` })),
             inActive: inActive(r.nodes[0]),
             activeColor: activeBranch?.color ?? null,
+            layer: layerMarkOf(r.nodes.map((id) => nodeById.get(id)!.slide)),
           },
         });
       }
       return out;
     });
-  }, [project, slideIndex, nodeById, activeBranch, view, collapsed, runs, expanded, collapseRun, setNodes]);
+  }, [project, slideIndex, nodeById, activeBranch, view, collapsed, runs, expanded, collapseRun, layerMarkOf, setNodes]);
 
   // 導出エッジを、通るBranchごとに1本ずつ描く(まとめた区間の内側は描かない)
   const edges: BranchFlowEdge[] = useMemo(() => {
@@ -309,8 +378,9 @@ export default function App() {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.export(branch);
-      setExported({ file: r.file, slides: r.slides, label: branch ?? "Base全体" });
+      const r = await api.export(branch, layerId);
+      const label = (branch ?? "Base全体") + (layer ? ` × ${layer.name}` : "");
+      setExported({ file: r.file, slides: r.slides, label });
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -358,14 +428,33 @@ export default function App() {
             自動配置
           </button>
           <button className="primary" disabled={!activeBranch || busy} onClick={() => doExport(active)}>
-            「{active ?? "-"}」をPPTXに書き出し
+            「{active ?? "-"}{layer ? ` × ${layer.name}` : ""}」をPPTXに書き出し
           </button>
-          <button disabled={busy} onClick={() => doExport(null)} title="全スライドを含むBase資料。PowerPointで編集して読み戻す用">
-            Baseを書き出し
+          <button
+            disabled={busy || editing || !activeBranch}
+            onClick={() => startEdit(active)}
+            title={
+              layer
+                ? `「${active}」の経路のスライドを、「${layer.name}」を重ねてPowerPointで開きます。翻訳・配置の調整をして保存すると、Baseとの差分（図形単位）として取り込みます`
+                : `「${active}」の経路のスライドをPowerPointで開きます。保存するたびに取り込み、スライドの追加・並べ替え・削除は「${active}」の経路に反映します（Baseからは消しません）`
+            }
+          >
+            「{active ?? "-"}{layer ? ` × ${layer.name}` : ""}」をPowerPointで編集
           </button>
-          <button disabled={busy} onClick={() => fileInput.current?.click()} title="PowerPointで編集したBase全体を取り込む">
-            Baseを読み戻し…
-          </button>
+          <details className="menu" ref={moreMenu}>
+            <summary>その他 ▾</summary>
+            <div className="menu-items" onClick={() => moreMenu.current?.removeAttribute("open")}>
+              <button disabled={busy || editing} onClick={() => startEdit(null)}>
+                {layer ? `全スライド × ${layer.name} をPowerPointで編集` : "Base全体をPowerPointで編集"}
+              </button>
+              <button disabled={busy} onClick={() => doExport(null)} title="全スライドを含むBase資料">
+                Base全体を書き出し{layer ? `（× ${layer.name}）` : ""}
+              </button>
+              <button disabled={busy || editing} onClick={() => fileInput.current?.click()} title="PowerPointで編集したBase全体を取り込む">
+                Baseを読み戻し…
+              </button>
+            </div>
+          </details>
           <input
             ref={fileInput}
             type="file"
@@ -380,8 +469,28 @@ export default function App() {
         </div>
       </header>
 
-      {(error || notice || exported) && (
+      {(error || notice || exported || editing) && (
         <div className="messages">
+          {editing && (
+            <div className="msg editing">
+              <span className="pulse" />
+              PowerPointで「{edit.branch ?? "Base全体"}{edit.layer_name ? ` × ${edit.layer_name}` : ""}」を編集中 — 保存するたびに自動で取り込みます
+              {edit.last_sync && <span className="muted">（最終取り込み {new Date(edit.last_sync).toLocaleTimeString()}）</span>}
+              <button onClick={stopEdit} disabled={busy}>
+                編集を終了
+              </button>
+            </div>
+          )}
+          {editing && edit.error && (
+            <div className="msg error">
+              取り込めませんでした: {edit.error}
+              {edit.needs_confirm && (
+                <button onClick={() => api.editConfirmDelete().then(setEdit).catch((e) => setError(String(e)))}>
+                  削除を含めて取り込む
+                </button>
+              )}
+            </div>
+          )}
           {error && (
             <div className="msg error">
               {error} <button onClick={() => setError(null)}>×</button>
@@ -453,6 +562,102 @@ export default function App() {
             </div>
           </section>
 
+          <section>
+            <h2>Layer</h2>
+            <ul className="layers">
+              <li className={layerId === null ? "active" : ""} onClick={() => setLayerId(null)}>
+                <span className="dot base" />
+                <span className="name">Base（共通）</span>
+              </li>
+              {project.layers.map((l) => (
+                <li key={l.id} className={l.id === layerId ? "active" : ""} onClick={() => setLayerId(l.id)}>
+                  <span className="dot" style={{ background: l.color }} />
+                  <span className="name">{l.name}</span>
+                  {l.stale.length > 0 && <span className="warn" title="見直しが必要な図形">⚠{l.stale.length}</span>}
+                  <span className="muted">差分{l.changed_slides.length}枚</span>
+                </li>
+              ))}
+            </ul>
+            <div className="row">
+              <button
+                disabled={editing}
+                onClick={() => {
+                  const name = window.prompt("新しいレイヤーの名前（例: English）", "");
+                  if (name)
+                    run(async () => {
+                      const p = await api.createLayer(name.trim());
+                      setLayerId(p.layers.find((l) => l.name === name.trim())?.id ?? null);
+                      return p;
+                    });
+                }}
+              >
+                ＋ 新規
+              </button>
+              <button
+                disabled={!layer}
+                onClick={() => {
+                  const name = layer && window.prompt("新しい名前", layer.name);
+                  if (layer && name && name !== layer.name) run(() => api.renameLayer(layer.id, name.trim()));
+                }}
+              >
+                名前変更
+              </button>
+              <button
+                disabled={!layer || editing}
+                className="danger"
+                onClick={() => {
+                  if (layer && window.confirm(`レイヤー「${layer.name}」を削除しますか？（レイヤーの差分は失われます）`))
+                    run(() => api.deleteLayer(layer.id));
+                }}
+              >
+                削除
+              </button>
+            </div>
+            {layer && (
+              <p className="muted small">
+                置き換え {layer.counts.replaced} · 追加 {layer.counts.added} · 削除 {layer.counts.removed}（図形）。
+                「{layer.name}をPowerPointで編集」で翻訳・調整します。
+              </p>
+            )}
+            {layer && layer.stale.length > 0 && (
+              <>
+                <h2 className="warn">見直しが必要な図形</h2>
+                <ul className="stale-list">
+                  {layer.stale.map((x) => {
+                    const s = slideIndex.get(x.slide);
+                    return (
+                      <li key={x.slide + (x.shape ?? "")}>
+                        <div>
+                          {s ? `#${s.order} ${s.title || "（無題）"}` : "削除済みスライド"}
+                          {x.shape_name && <span className="muted"> · {x.shape_name}</span>}
+                        </div>
+                        <div className="muted">{x.reason}（レイヤーでは置き換え済み）</div>
+                        {x.shape && (
+                          <div className="row">
+                            <button
+                              disabled={editing}
+                              onClick={() => run(() => api.resolve(layer.id, x.slide, x.shape!, "accept"))}
+                              title="レイヤー側の内容のままでよいとして、見直し済みにします"
+                            >
+                              確認済みにする
+                            </button>
+                            <button
+                              disabled={editing}
+                              onClick={() => run(() => api.resolve(layer.id, x.slide, x.shape!, "revert"))}
+                              title="レイヤーでの置き換えをやめ、Baseの図形を使います"
+                            >
+                              Baseに戻す
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+          </section>
+
           {sel && (
             <section className="selected">
               <h2>選択中のノード</h2>
@@ -468,6 +673,21 @@ export default function App() {
                     <button onClick={() => newBranch(active!, sel.id)}>ここから分岐</button>
                     <button onClick={() => setPath(activeBranch.nodes.filter((x) => x !== sel.id))}>「{active}」から外す</button>
                   </>
+                )}
+                {selSlide && (
+                  <button
+                    disabled={editing}
+                    onClick={() =>
+                      run(() => api.duplicate(selSlide.id, active, selInActive ? sel.id : null))
+                    }
+                    title={
+                      editing
+                        ? "PowerPointで編集中は使えません"
+                        : "このスライドを複製して新しいスライドを作り、選択中のBranchのこの直後（経路外なら末尾）に入れます。中身は「PowerPointで編集」で直します"
+                    }
+                  >
+                    複製して「{active ?? "-"}」に追加
+                  </button>
                 )}
                 {selSlide && <button onClick={() => addSlide(selSlide.id)} title="同じスライドを別の位置でもう一度通すとき">同じスライドのノードを追加</button>}
                 {(() => {
@@ -492,6 +712,72 @@ export default function App() {
                 <span className="dot" style={{ background: activeBranch.color }} /> {activeBranch.name} の経路
               </h2>
               {activeBranch.nodes.length === 0 && <p className="muted">ノードを選んで「末尾に追加」するか、キャンバスで接続してください。</p>}
+              {(() => {
+                const afterNode = sel && selInActive ? sel.id : null;
+                const afterSlide = afterNode ? slideIndex.get(nodeById.get(afterNode)!.slide) : undefined;
+                const where = afterSlide ? `#${afterSlide.order} ${afterSlide.title || "（無題）"} の後` : "末尾";
+                if (!blankForm)
+                  return (
+                    <div className="row">
+                      <button
+                        disabled={editing || busy}
+                        title={editing ? "PowerPointで編集中は使えません" : "レイアウトを選んで空のスライドを作り、この経路に入れます"}
+                        onClick={() =>
+                          run(async () => {
+                            const ls = await api.layouts();
+                            const def = ls.find((l) => l.type === "titleOnly") ?? ls[0];
+                            setBlankForm({ layouts: ls, layout: def?.part ?? "", title: "" });
+                          })
+                        }
+                      >
+                        ＋ 空のスライド
+                      </button>
+                    </div>
+                  );
+                return (
+                  <form
+                    className="blank-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      run(async () => {
+                        const p = await api.addBlank(blankForm.layout, blankForm.title, active, afterNode);
+                        setBlankForm(null);
+                        if (p.result?.node) setSelected(p.result.node as string);
+                        return p;
+                      });
+                    }}
+                  >
+                    <label>
+                      レイアウト
+                      <select value={blankForm.layout} onChange={(e) => setBlankForm({ ...blankForm, layout: e.target.value })}>
+                        {blankForm.layouts.map((l) => (
+                          <option key={l.part} value={l.part}>
+                            {l.name || l.part}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      タイトル
+                      <input
+                        value={blankForm.title}
+                        placeholder="（空欄でも可）"
+                        onChange={(e) => setBlankForm({ ...blankForm, title: e.target.value })}
+                        autoFocus
+                      />
+                    </label>
+                    <div className="muted">挿入位置: {where}（カードを選ぶと位置を変えられます）</div>
+                    <div className="row">
+                      <button className="primary" type="submit" disabled={busy || editing}>
+                        追加
+                      </button>
+                      <button type="button" onClick={() => setBlankForm(null)}>
+                        やめる
+                      </button>
+                    </div>
+                  </form>
+                );
+              })()}
               <ol className="path">
                 {activeBranch.nodes.map((nid, i) => {
                   const s = slideIndex.get(nodeById.get(nid)?.slide ?? "");
@@ -549,6 +835,10 @@ export default function App() {
 
 function syncSummary(r: Record<string, unknown> | undefined): string {
   if (!r) return "読み戻しました";
+  if ("changed_slides" in r) {
+    const w = Array.isArray(r.warnings) && r.warnings.length ? `　注意: ${(r.warnings as string[]).join(" / ")}` : "";
+    return `レイヤーに取り込みました: 差分のあるスライド ${r.changed_slides}枚 / 置き換え ${r.replaced} / 追加 ${r.added} / 削除 ${r.removed}（図形）${w}`;
+  }
   const len = (k: string) => (Array.isArray(r[k]) ? (r[k] as unknown[]).length : 0);
   return `読み戻しました: 新規スライド ${len("new_slides")}枚 / 複製 ${len("duplicated_slides")}枚 / 削除 ${len("deleted_slides")}枚 / 新規図形 ${r["new_shapes"] ?? 0}個（新規スライドは未接続のノードとして追加されます）`;
 }

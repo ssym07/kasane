@@ -7,6 +7,13 @@
   pbranch node add <project> <slide-id> / node rm <project> <node-id>
   pbranch export <project> [<branch>] [-o out.pptx]     # branch 省略時はBase全体
   pbranch sync <project> <edited-base.pptx> [--allow-delete]
+  pbranch edit <project>                                # PowerPointで編集し、保存のたびに自動で読み戻す
+  pbranch dup <project> <slide-id> [--branch B] [--after NODE]
+  pbranch new <project> [--layout 名前] [--title T] [--branch B] [--after NODE]   # 空のスライド
+  pbranch edit <project> --branch dev [--layer English]    # Branchの経路だけをPowerPointで編集
+  pbranch layer list|create|rename|delete|sync|resolve ...  # 図形単位レイヤー
+  pbranch export <project> [<branch>] --layer English      # Branch × Layer
+  pbranch edit <project> --layer English                   # レイヤーをPowerPointで編集
   pbranch serve <project> [--port 8765]
 """
 from __future__ import annotations
@@ -32,6 +39,49 @@ def cmd_status(p: Project) -> None:
         print("  %-12s %2d枚" % (b["name"], len(b["nodes"])))
     for i in p.issues():
         print("  [%s] %s" % (i["level"], i["message"]))
+
+
+def cmd_edit(p: Project, layer: str | None = None, branch: str | None = None) -> int:
+    import time
+
+    from .edit import EditSession
+
+    s = EditSession(p.root)
+    st = s.start(layer=layer, branch=branch)
+    print("PowerPointで編集中: %s\n保存するたびに読み戻します。終了は Ctrl-C。" % st["file"])
+    try:
+        while True:
+            time.sleep(1.0)
+            if s.check():
+                r = s.load()["last_report"]
+                if layer:
+                    print("[%s] 読み戻し: 差分スライド %d / 置換 %d / 追加 %d / 削除 %d" % (
+                        s.load()["last_sync"], r["changed_slides"], r["replaced"], r["added"], r["removed"]))
+                    for w in r["warnings"]:
+                        print("  注意:", w)
+                elif branch:
+                    print("[%s] 読み戻し: 新しいスライド %d / 経路から外したノード %d" % (
+                        s.load()["last_sync"], len(r["new_slides"]), len(r["removed_from_branch"])))
+                else:
+                    print("[%s] 読み戻し: 新規 %d / 複製 %d / 新規図形 %d" % (
+                        s.load()["last_sync"], len(r["new_slides"]), len(r["duplicated_slides"]), r["new_shapes"]))
+            st = s.load()
+            if st and st["needs_confirm"]:
+                ans = input("%s\n削除を含めて読み戻しますか? [y/N] " % st["error"])
+                if ans.strip().lower() == "y":
+                    s.confirm_delete()
+                else:
+                    st["needs_confirm"] = False
+                    s._save(st)
+            elif st and st["error"]:
+                print("エラー:", st["error"])
+                st["error"] = None
+                s._save(st)
+    except KeyboardInterrupt:
+        s.check(now=time.time() + 60)
+        s.stop()
+        print("\n編集を終了しました")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,11 +124,42 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("project")
     a.add_argument("branch", nargs="?")
     a.add_argument("-o", "--out")
+    a.add_argument("--layer", help="このレイヤーを重ねて書き出す")
+
+    a = sub.add_parser("layer", help="図形単位レイヤー")
+    lsub = a.add_subparsers(dest="lcmd", required=True)
+    x = lsub.add_parser("list"); x.add_argument("project")
+    x = lsub.add_parser("create"); x.add_argument("project"); x.add_argument("name")
+    x = lsub.add_parser("rename"); x.add_argument("project"); x.add_argument("name"); x.add_argument("new")
+    x = lsub.add_parser("delete"); x.add_argument("project"); x.add_argument("name")
+    x = lsub.add_parser("sync", help="PowerPointで編集したレイヤー(全スライド)を読み戻す")
+    x.add_argument("project"); x.add_argument("name"); x.add_argument("deck")
+    x = lsub.add_parser("resolve", help="見直し対象の図形を accept(確認済み) / revert(Baseに戻す)")
+    x.add_argument("project"); x.add_argument("name"); x.add_argument("slide"); x.add_argument("shape")
+    x.add_argument("action", choices=["accept", "revert"])
 
     a = sub.add_parser("sync", help="PowerPointで編集したBase全体を読み戻す")
     a.add_argument("project")
     a.add_argument("deck")
     a.add_argument("--allow-delete", action="store_true")
+
+    a = sub.add_parser("edit", help="Baseを PowerPoint で開き、保存のたびに自動で読み戻す(Ctrl-Cで終了)")
+    a.add_argument("project")
+    a.add_argument("--layer", help="Baseではなくこのレイヤーを編集する")
+    a.add_argument("--branch", help="このBranchの経路のスライドだけを開く(追加・並べ替え・削除は経路に反映)")
+
+    a = sub.add_parser("new", help="空のスライドを追加し、新しいノードを作る")
+    a.add_argument("project")
+    a.add_argument("--layout", help="レイアウト名(省略時は「タイトルのみ」)")
+    a.add_argument("--title", default="")
+    a.add_argument("--branch", help="この経路に入れる")
+    a.add_argument("--after", help="このノードの直後に入れる(省略時は末尾)")
+
+    a = sub.add_parser("dup", help="スライドを複製し、新しいノードを作る")
+    a.add_argument("project")
+    a.add_argument("slide")
+    a.add_argument("--branch", help="この経路に入れる")
+    a.add_argument("--after", help="このノードの直後に入れる(省略時は末尾)")
 
     a = sub.add_parser("serve", help="GUIを起動する")
     a.add_argument("project")
@@ -132,9 +213,41 @@ def main(argv: list[str] | None = None) -> int:
                 p.remove_node(args.node)
             p.save()
         elif args.cmd == "export":
-            out, mapping = export_branch(p, args.branch, args.out)
+            out, mapping = export_branch(p, args.branch, args.out, layer=args.layer)
             print("書き出し: %s (%d枚)" % (out, len(mapping)))
+        elif args.cmd == "dup":
+            r = p.duplicate_slide(args.slide, args.branch, args.after)
+            print("複製: スライド %s / ノード %s" % (r["slide"], r["node"]))
+        elif args.cmd == "edit":
+            return cmd_edit(p, args.layer, args.branch)
+        elif args.cmd == "new":
+            r = p.add_blank_slide(args.layout, args.title, args.branch, args.after)
+            print("追加: スライド %s / ノード %s" % (r["slide"], r["node"]))
+        elif args.cmd == "layer":
+            if args.lcmd == "list":
+                for l in p.layer_summaries():
+                    c = l["counts"]
+                    print("%-12s %s  差分スライド%d 置換%d 追加%d 削除%d 要見直し%d" % (
+                        l["name"], l["id"], len(l["changed_slides"]), c["replaced"], c["added"], c["removed"], len(l["stale"])))
+                    for x in l["stale"]:
+                        print("   [見直し] %s %s %s: %s" % (x["slide"], x["shape"], x["shape_name"], x["reason"]))
+            elif args.lcmd == "create":
+                print(p.create_layer(args.name)["id"])
+            elif args.lcmd == "rename":
+                p.rename_layer(args.name, args.new)
+            elif args.lcmd == "delete":
+                p.delete_layer(args.name)
+            elif args.lcmd == "sync":
+                if p.editing:
+                    raise ProjectError("PowerPointで編集中です。編集を終了してから読み戻してください。")
+                r = p.sync_layer(args.name, args.deck)
+                r.pop("assigned_shapes", None)
+                print(json.dumps(r, ensure_ascii=False, indent=1))
+            elif args.lcmd == "resolve":
+                p.resolve_stale(args.name, args.slide, args.shape, args.action)
         elif args.cmd == "sync":
+            if p.editing:
+                raise ProjectError("PowerPointで編集中です(pbranch edit / GUI)。編集を終了してから読み戻してください。")
             report = p.sync_base(args.deck, args.allow_delete)
             print(json.dumps(report, ensure_ascii=False, indent=1))
             cmd_status(p)

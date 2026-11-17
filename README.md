@@ -153,15 +153,19 @@ Research.pbranch/
 - [x] 分岐・合流と経路ごとの枚数変更
 - [x] 選択した経路のPPTX出力
 - [x] PowerPointで編集したBase全体の読み戻し（複製・新規・削除の検出）
+- [x] アプリ内でのスライド複製・空のスライドの追加（レイアウトを選び、経路の好きな位置に入れる）
+- [x] 「PowerPointで編集」: 開いたまま保存するたびに自動で読み戻す
+- [x] Branch単位の「PowerPointで編集」: 経路のスライドだけを開き、追加・並べ替え・削除を経路に反映
 - [ ] 書き出したPPTXをPowerPointで開き、修復ダイアログが出ないことの確認（手動）
 
 ### MVP 2 — レイヤー管理
 
-- [ ] Global Layerの作成・切替（Baseの複製から開始）
-- [ ] PowerPointで編集したPPTXの読み戻しと図形単位の差分化
-- [ ] 図形の置き換え・追加・削除の適用
-- [ ] Branch × LayerでのプレビューとPPTX出力
-- [ ] Base変更時の見直し検知
+- [x] Global Layerの作成・切替（Baseの複製から開始）
+- [x] PowerPointで編集したPPTXの読み戻しと図形単位の差分化
+- [x] 図形の置き換え・追加・削除の適用
+- [x] Branch × LayerでのPPTX出力（プレビューは未実装）
+- [x] Base変更時の見直し検知（確認済みにする／Baseに戻す）
+- [ ] 実際のPowerPointでレイヤーを編集・保存して往復する確認（手動）
 
 ### MVP 3 — 履歴管理
 
@@ -200,7 +204,7 @@ Research.pbranch/
 
 ## 開発状況
 
-**MVP 1 実装中。** このREADMEは目標仕様をまとめたもので、チェックの付いていない機能は未実装。
+**MVP 2 まで実装。** このREADMEは目標仕様をまとめたもので、チェックの付いていない機能は未実装。
 
 ### MVP 1 での決定事項
 
@@ -212,6 +216,19 @@ Research.pbranch/
 - **実装言語・構成:** Pythonのコア（PPTX処理・プロジェクト操作・CLI・ローカルHTTPサーバ）＋ React / React Flow のGUI。開発機にRustが無いためTauri化は保留し、GUIはブラウザで開く。
 - **Baseの編集:** Baseは単一のPPTX（`slides/base.pptx`）として保持する。スライドの追加・修正は「Baseを書き出し → PowerPointで編集 → 読み戻し」で行う。読み戻しでスライドが消える場合は明示的な許可が必要（Branchの書き出し物を誤って読み戻す事故の防止）。
 - **同じスライドを1つの経路で2回通す:** 同じスライドを参照するノードを別に作る。書き出し時はスライドパート（とノート）を複製する。
+- **新しいスライドの追加:** アプリでは「空のスライド（レイアウトとタイトルだけ）」と「既存スライドの複製」を作れる。中身は「PowerPointで編集」で直す。
+- **Branch単位の編集:** 選択中のBranchの経路だけを経路順に書き出してPowerPointで開く。読み戻すと、修正はBaseに、PowerPointでの追加・複製はBaseへの追加と経路への挿入に、並べ替えは経路の順序に、削除は経路から外すことに反映する（他のBranchが使うことがあるのでBaseからは消さない）。同じスライドを2回通す経路では、1回目の内容を取り込む。Base全体の編集は「その他」から行う。
+- **PowerPointで開いたままの保存:** 前回の読み戻しで振ったIDはPowerPoint側のファイルには入らないので、編集セッション中は「sldId / cNvPr id → 振ったID」を覚えて引き継ぐ。編集中はアプリ側でBaseを変える操作（複製・読み戻し・レイヤーの作成削除）を止める。
+
+### MVP 2 での決定事項
+
+- **保存形式:** `layers/index.json`（一覧）、`layers/<id>/layer.json`（スライドごとの図形の並び）、`layers/<id>/shapes/*.xml`（レイヤー固有の図形）、`assets/<sha1>.<拡張子>`（レイヤーの図形が使う画像・動画）。
+- **図形の対応付け:** MVP 1 で埋め込んだタグIDで行う。レイヤーで追加した図形にも新しいIDを振り、書き出し時にタグとして埋め込む。
+- **同一性の比較:** PowerPointの保存時の揺れを除いて比べる（runの分割・結合、`dirty`/`err` 等の属性、空の書式指定、`cNvPr` のidと `creationId`、IDタグ）。画像はファイル内容のハッシュで比べる。
+- **見直し検知:** 置き換えた時点のBase図形のハッシュを持ち、Baseの図形ハッシュ（`slides/shape-hashes.json` にキャッシュ）と比べる。レイヤーの図形を変えずに読み戻した場合は、置き換え時点の基準を引き継ぐ。
+- **レイヤーで扱わないもの（警告して無視）:** スライドの追加・削除・複製、背景・アニメーション・切り替え、ノート、グラフなど別パートを持つ図形。
+
+検証: スパイクの日英資料（18枚）を、タグを写した英語版から取り込むと「置き換え157・追加3・削除7」となり（FINDINGS 検証2と同じ内訳）、Base＋Englishレイヤーで書き出した資料は全スライドの図形が英語版と一致した。レイヤーの保存量は1MB未満。
 
 ## 使い方（MVP 1）
 
@@ -230,7 +247,10 @@ GUIでの操作:
 - 右のBranch一覧で編集対象のBranchを選ぶ。ノード（スライド）の右端の点から別のノードへドラッグすると、選択中のBranchで「その次にそこを通る」ようになる（経路にないノードなら挿入、後ろのノードなら間をスキップ）。
 - ノードを選んで「ここから分岐」で、そこまでの経路を引き継いだ新しいBranchを作る。分岐先のスライドをつないでから、元のBranchのノードへ接続すれば合流になる。
 - 経路の並べ替え・除外は右の経路リストで行う。「自動配置」で共通部分を上段、分岐部分を下段に並べ直す。
-- 「PPTXに書き出し」で選択中のBranchを `Research.pbranch/exports/` に書き出す。
+- 「PPTXに書き出し」で選択中のBranch（レイヤーを選んでいれば Branch × Layer）を `Research.pbranch/exports/` に書き出す。
+- 「「main」をPowerPointで編集」で、選択中のBranchのスライドが経路順にPowerPointで開く。保存するたびに自動で取り込まれる（終わったら「編集を終了」）。PowerPointでスライドを追加・並べ替え・削除すると、そのBranchの経路に反映される。Base全体を開くときは「その他」から。
+- 経路の「＋ 空のスライド」で、レイアウトとタイトルを選んで新しいスライドを作る。選択中のカードの後ろ（未選択なら末尾）に入る。ノードを選んで「複製して〜に追加」なら既存スライドを土台にできる。
+- **レイヤー:** 右の「Layer」で「＋新規」（例: English）→ 選んだ状態で「Englishを PowerPointで編集」→ 翻訳・配置の調整をして保存すると、Baseと違う図形だけがレイヤーに記録される。カードの「English」印は差分のあるスライド、「⚠」は見直しが必要なスライド（レイヤーで置き換えた図形のBase側が後から変わった）。見直しは「確認済みにする」か「Baseに戻す」で解消する。
 
 CLIでも同じ操作ができる（`uv run pbranch --help`）。
 
@@ -240,6 +260,15 @@ uv run pbranch branch connect Research.pbranch dev <ノードID> <ノードID>
 uv run pbranch export Research.pbranch dev             # Branchを書き出す
 uv run pbranch export Research.pbranch -o base.pptx    # Base全体（編集用）
 uv run pbranch sync Research.pbranch base.pptx         # PowerPointで編集したBaseを読み戻す
+uv run pbranch edit Research.pbranch                   # PowerPointで編集し、保存のたびに自動で読み戻す
+uv run pbranch dup Research.pbranch <スライドID> --branch dev --after <ノードID>
+uv run pbranch new Research.pbranch --title "まとめ" --branch dev --after <ノードID>   # 空のスライド
+uv run pbranch edit Research.pbranch --branch dev       # devの経路だけをPowerPointで編集
+
+uv run pbranch layer create Research.pbranch English
+uv run pbranch edit Research.pbranch --layer English   # レイヤーをPowerPointで編集
+uv run pbranch layer list Research.pbranch             # 差分の数と見直しが必要な図形
+uv run pbranch export Research.pbranch dev --layer English
 ```
 
 開発:
@@ -249,7 +278,7 @@ uv run pytest                 # テスト（pbranch-spike/sample.pptx があれ�
 (cd web && pnpm dev)          # GUIの開発サーバ（/api は pbranch serve の8765へプロキシ）
 ```
 
-コード構成: `src/pbranch/opc.py`（OPCパッケージ）、`deck.py`（タグID・照合）、`project.py`（プロジェクト・Branch操作）、`export.py`（経路の書き出し）、`cli.py`、`server.py`、`web/`（GUI）。
+コード構成: `src/pbranch/opc.py`（OPCパッケージ）、`deck.py`（タグID・照合・スライド複製）、`project.py`（プロジェクト・Branch・レイヤー操作）、`export.py`（経路の書き出し）、`layer.py`（図形単位レイヤーの抽出・適用・見直し検知）、`edit.py`（PowerPoint編集セッション）、`merge.py`（編集した資料からBaseへのスライド取り込み・空のスライド）、`cli.py`、`server.py`、`web/`（GUI）。
 
 使い捨てスクリプトによる事前検証（PowerPoint for Mac、資料1件）で、次の点を確認した。詳細は `FINDINGS.md` を参照。
 

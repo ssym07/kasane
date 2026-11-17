@@ -103,12 +103,12 @@ def test_connect(proj):
 
 def _duplicate_slide(pkg: Package, index: int) -> None:
     """PowerPointの「スライドの複製」を模す: パートとタグ参照をそのままコピーし、新しい sldId で末尾に追加。"""
-    from pbranch.export import _clone_slide
+    from pbranch.deck import clone_slide
     from lxml import etree
     from pbranch.opc import qn, RT
 
     ref = slide_refs(pkg)[index]
-    new = _clone_slide(pkg, ref.part)
+    new = clone_slide(pkg, ref.part)
     pres = pkg.xml("ppt/presentation.xml")
     prels = pkg.rels("ppt/presentation.xml")
     rid = prels.add(RT + "slide", new)
