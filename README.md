@@ -249,6 +249,9 @@ GUIでの操作:
 - 経路の並べ替え・除外は右の経路リストで行う。「自動配置」で共通部分を上段、分岐部分を下段に並べ直す。
 - 「PPTXに書き出し」で選択中のBranch（レイヤーを選んでいれば Branch × Layer）を `Research.pbranch/exports/` に書き出す。
 - 「「main」をPowerPointで編集」で、選択中のBranchのスライドが経路順にPowerPointで開く。保存するたびに自動で取り込まれる（終わったら「編集を終了」）。PowerPointでスライドを追加・並べ替え・削除すると、そのBranchの経路に反映される。Base全体を開くときは「その他」から。
+- カードを選ぶと「説明」欄で、そのスライドの簡単な内容のメモを書ける（カードに1行で表示。アプリ内だけのメモで、PPTXには書き出さない。同じスライドを共有するBranchすべてに表示され、複製すると引き継ぐ）。
+- **合流:** 選択中のBranchの最後のカードから、別のBranchのカードへドラッグすると、そこに合流してそのBranchの続き（そのスライドから最後まで）を引き継ぐ。合流先を通るBranchが複数あるときは、合流先のカードを選んで「〜の最後からここに合流（〇〇の続き N枚）」でどの続きを使うか選ぶ。
+- 「＋ 新規」で新しいBranchを作るとき、元のBranchのスライドごとに「共有／複製／空／外す」を選べる（↧ でそこまで共有・以降は外す）。カードの「ここから分岐」でも同じ画面が開く。
 - 経路の「＋ 空のスライド」で、レイアウトとタイトルを選んで新しいスライドを作る。選択中のカードの後ろ（未選択なら末尾）に入る。ノードを選んで「複製して〜に追加」なら既存スライドを土台にできる。
 - **レイヤー:** 右の「Layer」で「＋新規」（例: English）→ 選んだ状態で「Englishを PowerPointで編集」→ 翻訳・配置の調整をして保存すると、Baseと違う図形だけがレイヤーに記録される。カードの「English」印は差分のあるスライド、「⚠」は見直しが必要なスライド（レイヤーで置き換えた図形のBase側が後から変わった）。見直しは「確認済みにする」か「Baseに戻す」で解消する。
 
@@ -257,12 +260,14 @@ CLIでも同じ操作ができる（`uv run pbranch --help`）。
 ```sh
 uv run pbranch branch create Research.pbranch dev --from main --until <ノードID>
 uv run pbranch branch connect Research.pbranch dev <ノードID> <ノードID>
+uv run pbranch branch merge Research.pbranch dev <合流先ノードID> [--follow main]   # 最後から合流して続きを引き継ぐ
 uv run pbranch export Research.pbranch dev             # Branchを書き出す
 uv run pbranch export Research.pbranch -o base.pptx    # Base全体（編集用）
 uv run pbranch sync Research.pbranch base.pptx         # PowerPointで編集したBaseを読み戻す
 uv run pbranch edit Research.pbranch                   # PowerPointで編集し、保存のたびに自動で読み戻す
 uv run pbranch dup Research.pbranch <スライドID> --branch dev --after <ノードID>
 uv run pbranch new Research.pbranch --title "まとめ" --branch dev --after <ノードID>   # 空のスライド
+uv run pbranch describe Research.pbranch <スライドID> "背景の説明。結果の前に置く"     # スライドの説明
 uv run pbranch edit Research.pbranch --branch dev       # devの経路だけをPowerPointで編集
 
 uv run pbranch layer create Research.pbranch English

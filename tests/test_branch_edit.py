@@ -158,3 +158,40 @@ def test_layer_edit_scoped_to_branch(proj):
     p = Project(proj.root)
     out, _ = export_branch(p, "main", proj.root / "exports" / "m.pptx", layer="English")
     assert titles(out) == ["Slide 1", "Slide 2 EN", "Slide 3", "Slide 4", "Slide 5"]
+
+
+def test_create_branch_planned(proj, tmp_path):
+    n = [x["id"] for x in proj.nodes]
+    plan = [
+        {"node": n[0], "action": "share"},
+        {"node": n[1], "action": "duplicate"},
+        {"node": n[2], "action": "blank"},
+        {"node": n[3], "action": "skip"},
+        {"node": n[4], "action": "share"},
+    ]
+    r = proj.create_branch_planned("dev", plan)
+    p = Project(proj.root)
+    dev = p.branch("dev")["nodes"]
+    assert dev == r["nodes"] and len(dev) == 4
+    assert dev[0] == n[0] and dev[3] == n[4]
+    assert dev[1] not in n and dev[2] not in n
+    assert p.branch("main")["nodes"] == n
+    dup, blank = p.slide(p.node(dev[1])["slide"]), p.slide(p.node(dev[2])["slide"])
+    assert dup["title"] == "Slide 2" and dup["lines"] == ["body 2", "box 2"]
+    assert blank["title"] == "Slide 3" and blank["lines"] == []  # 同じレイアウト・タイトルの空スライド
+    # Base では元のスライドの直後に入る
+    assert titles(p.base_path) == ["Slide 1", "Slide 2", "Slide 2", "Slide 3", "Slide 3", "Slide 4", "Slide 5"]
+    assert check_package(p.base_path) == []
+    out, _ = export_branch(p, "dev", tmp_path / "dev.pptx")
+    assert check_package(out) == [] and titles(out) == ["Slide 1", "Slide 2", "Slide 3", "Slide 5"]
+
+
+def test_create_branch_planned_share_only_and_errors(proj):
+    n = [x["id"] for x in proj.nodes]
+    proj.create_branch_planned("short", [{"node": x, "action": "share" if i < 2 else "skip"} for i, x in enumerate(n)])
+    assert Project(proj.root).branch("short")["nodes"] == n[:2]
+    from pbranch.project import ProjectError
+    with pytest.raises(ProjectError, match="同名"):
+        proj.create_branch_planned("main", [])
+    with pytest.raises(ProjectError, match="不明"):
+        proj.create_branch_planned("x", [{"node": n[0], "action": "move"}])

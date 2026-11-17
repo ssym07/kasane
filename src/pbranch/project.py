@@ -10,6 +10,7 @@
   manifest.json        形式・名前・日時
   slides/base.pptx     タグ埋め込み済みのBase資料(全スライド)
   slides/index.json    スライドの登録簿(ID・sldId・図形ID・表示用テキスト)
+  slides/descriptions.json  スライドごとの説明(アプリ内だけのメモ。PPTXには書き出さない)
   graph.json           ノード(スライド参照・座標)
   branches.json        Branch(ノード列)
   exports/             書き出したPPTXと、その対応表(*.export.json)
@@ -65,6 +66,7 @@ class Project:
             raise ProjectError("未対応の形式です: %s" % manifest.get("format"))
         self.manifest = manifest
         self.slides: list[dict] = _read(self.root / "slides/index.json", {"slides": []})["slides"]
+        self.descriptions: dict[str, str] = _read(self.root / "slides/descriptions.json", {"descriptions": {}})["descriptions"]
         self.nodes: list[dict] = _read(self.root / "graph.json", {"nodes": []})["nodes"]
         b = _read(self.root / "branches.json", {"branches": []})
         self.branches: list[dict] = b["branches"]
@@ -94,6 +96,9 @@ class Project:
         self.manifest["updated"] = _now()
         _write(self.root / "manifest.json", self.manifest)
         _write(self.root / "slides/index.json", {"slides": self.slides})
+        present = {s["id"] for s in self.slides}
+        self.descriptions = {k: v for k, v in self.descriptions.items() if k in present and v}
+        _write(self.root / "slides/descriptions.json", {"descriptions": self.descriptions})
         _write(self.root / "graph.json", {"nodes": self.nodes})
         _write(self.root / "branches.json", {"branches": self.branches})
 
@@ -211,6 +216,18 @@ class Project:
         except Exception:
             self.nodes, self.branches = json.loads(snapshot)
             raise
+
+    def set_description(self, slide_id: str, text: str) -> None:
+        """スライドの説明(簡単な内容のメモ)。空文字で削除。"""
+        if self.slide(slide_id) is None:
+            raise ProjectError("スライドがありません: %s" % slide_id)
+        text = text.strip()
+        if len(text) > 500:
+            raise ProjectError("説明は500文字までです")
+        if text:
+            self.descriptions[slide_id] = text
+        else:
+            self.descriptions.pop(slide_id, None)
 
     # ------------------------------------------------------------------ node ops
     def add_node(self, slide_id: str, x: float | None = None, y: float | None = None) -> dict:
@@ -335,6 +352,50 @@ class Project:
 
         self._transaction(op)
 
+    def merge_options(self, name: str, dst: str) -> list[dict]:
+        """Branch name の最後から dst に合流するときに引き継げる続き。
+
+        dst を通る他のBranchごとに、dst から最後までのノード列。同じ続きはまとめる。
+        """
+        seq = self.branch(name)["nodes"]
+        out: list[dict] = []
+        for b in self.branches:
+            if b["name"] == name or dst not in b["nodes"]:
+                continue
+            rest = b["nodes"][b["nodes"].index(dst):]
+            same = next((o for o in out if o["nodes"] == rest), None)
+            if same:
+                same["branches"].append(b["name"])
+            else:
+                out.append({"branches": [b["name"]], "nodes": rest, "ok": not (set(rest) & set(seq))})
+        return out
+
+    def merge_into(self, name: str, dst: str, follow: str | None = None) -> list[str]:
+        """Branch name の最後のスライドから dst に合流し、follow(Branch)の dst 以降を引き継ぐ。
+
+        follow を省略すると、dst を通る他のBranchの続きが1通りならそれを使う。
+        返り値: 追加したノード列。
+        """
+        self.node(dst)
+        seq = self.branch(name)["nodes"]
+        if dst in seq:
+            raise ProjectError("合流先は既にこのBranchの経路にあります")
+        opts = self.merge_options(name, dst)
+        if follow:
+            opt = next((o for o in opts if follow in o["branches"]), None)
+            if opt is None:
+                raise ProjectError("Branch %s は合流先を通っていません" % follow)
+        elif len(opts) == 1:
+            opt = opts[0]
+        elif not opts:
+            raise ProjectError("合流先は他のBranchの経路にありません")
+        else:
+            raise ProjectError("合流先を通るBranchが複数あります。どのBranchの続きを使うか指定してください")
+        if not opt["ok"]:
+            raise ProjectError("合流先の続きに、このBranchで既に通ったスライドが含まれるため合流できません")
+        self.set_branch_nodes(name, seq + opt["nodes"])
+        return opt["nodes"]
+
     def path_slides(self, name: str) -> list[tuple[dict, dict]]:
         """Branchの経路を (ノード, スライド) の列で返す。"""
         out = []
@@ -387,13 +448,13 @@ class Project:
         どこかで失敗したら Base もプロジェクトも元のまま。
         """
         registry, report = assign_ids(pkg, self.slides)
-        snapshot = json.dumps([self.slides, self.nodes, self.branches])
+        snapshot = json.dumps([self.slides, self.nodes, self.branches, self.descriptions])
         self.slides = registry
         try:
             result = fn(report)
             self.check()
         except Exception:
-            self.slides, self.nodes, self.branches = json.loads(snapshot)
+            self.slides, self.nodes, self.branches, self.descriptions = json.loads(snapshot)
             raise
         shutil.copyfile(self.base_path, self.root / "slides/base.prev.pptx")
         pkg.save(self.base_path)
@@ -427,9 +488,82 @@ class Project:
 
         def fn(report):
             new_slide = next(i for i, src in report.duplicated_slides if src == slide_id)
+            if slide_id in self.descriptions:
+                self.descriptions[new_slide] = self.descriptions[slide_id]
             node = self.add_node(new_slide, x, y)
             self._place(branch, after, [node["id"]])
             return {"slide": new_slide, "node": node["id"]}
+
+        return self._commit_base(pkg, fn)
+
+    def create_branch_planned(self, name: str, plan: list[dict]) -> dict:
+        """スライドごとに扱いを決めて新しいBranchを作る。
+
+        plan: 経路順の [{"node": 元のノードID, "action": "share" | "duplicate" | "blank" | "skip"}]
+          share     同じノード(スライド)をそのまま通る
+          duplicate 元のスライドを複製した別のスライドを通る(Base内では元の直後に置く)
+          blank     元のスライドと同じレイアウト・タイトルの空のスライドを通る(同上)
+          skip      通らない
+        返り値: {"branch": name, "nodes": [...]}。結果は保存まで行う。
+        """
+        from .merge import RT_LAYOUT, blank_slide_xml, insert_slide
+
+        if any(b["name"] == name for b in self.branches):
+            raise ProjectError("同名のBranchがあります: %s" % name)
+        if not BRANCH_NAME.match(name):
+            raise ProjectError("Branch名が不正です: %r" % name)
+        actions = {"share", "duplicate", "blank", "skip"}
+        for item in plan:
+            if item.get("action") not in actions:
+                raise ProjectError("不明な扱いです: %s" % item.get("action"))
+            self.node(item["node"])
+        creates = [i for i in plan if i["action"] in ("duplicate", "blank")]
+        if not creates:
+            self.create_branch(name)
+            try:
+                self.set_branch_nodes(name, [i["node"] for i in plan if i["action"] == "share"])
+            except ProjectError:
+                self.delete_branch(name)
+                raise
+            self.save()
+            return {"branch": name, "nodes": self.branch(name)["nodes"]}
+
+        self._guard_base()
+        pkg = Package.open(self.base_path)
+        refs = {r.sld_id: r for r in slide_refs(pkg)}
+        for item in creates:
+            rec = self.slide(self.node(item["node"])["slide"])
+            if rec is None or rec["sldId"] not in refs:
+                raise ProjectError("Base資料にスライドが見つかりません: %s" % item["node"])
+            ref = refs[rec["sldId"]]
+            if item["action"] == "duplicate":
+                part = clone_slide(pkg, ref.part)
+            else:
+                layout = next(r.target for r in pkg.rels(ref.part) if r.type == RT_LAYOUT)
+                part = pkg.unique_name("ppt/slides/slide%d.xml")
+                pkg.add_part(part, blank_slide_xml(pkg, layout, rec.get("title", "")),
+                             "application/vnd.openxmlformats-officedocument.presentationml.slide+xml")
+                rels = pkg.rels(part)
+                rels.add(RT_LAYOUT, layout)
+                pkg.set_rels(rels)
+            item["_sld"] = insert_slide(pkg, part, ref.sld_id)
+
+        def fn(report):
+            by_sld = {s["sldId"]: s["id"] for s in self.slides}
+            path = []
+            for item in plan:
+                if item["action"] == "share":
+                    path.append(item["node"])
+                elif item["action"] in ("duplicate", "blank"):
+                    src = self.node(item["node"])
+                    new_slide = by_sld[item["_sld"]]
+                    if item["action"] == "duplicate" and src["slide"] in self.descriptions:
+                        self.descriptions[new_slide] = self.descriptions[src["slide"]]
+                    n = self.add_node(new_slide, src["x"], src["y"] + Y_STEP * 0.75)
+                    path.append(n["id"])
+            self.create_branch(name)
+            self.set_branch_nodes(name, path)
+            return {"branch": name, "nodes": path}
 
         return self._commit_base(pkg, fn)
 
@@ -729,7 +863,7 @@ class Project:
         return {
             "root": str(self.root),
             "manifest": self.manifest,
-            "slides": self.slides,
+            "slides": [{**s, "description": self.descriptions.get(s["id"], "")} for s in self.slides],
             "nodes": self.nodes,
             "edges": self.edges(),
             "branches": self.branches,

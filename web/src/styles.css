@@ -167,3 +167,34 @@ details[open] summary h2::before { content: "▾ "; }
 .blank-form select, .blank-form input {
   font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px;
 }
+.planner { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; }
+.planner label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); }
+.planner select, .planner input {
+  font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px;
+}
+.planner-bulk { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.planner-bulk .muted { margin-right: auto; }
+.planner-bulk button { padding: 0 8px; font-size: 12px; }
+.planner-rows { max-height: 46vh; overflow-y: auto; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.planner-rows li { display: flex; align-items: center; gap: 4px; padding: 3px 0; }
+.planner-rows li.skip .ptitle { color: var(--muted); text-decoration: line-through; }
+.planner-rows .upto { font-size: 12px; padding: 0 3px; line-height: 16px; color: var(--muted); border-color: transparent; opacity: 0.35; }
+.planner-rows li:hover .upto { opacity: 1; }
+.seg { display: inline-flex; flex-shrink: 0; }
+.seg button { font-size: 11px; padding: 0 5px; border-radius: 0; margin-left: -1px; color: var(--muted); }
+.seg button:first-child { border-radius: 5px 0 0 5px; }
+.seg button:last-child { border-radius: 0 5px 5px 0; }
+.seg button.on { color: #fff; position: relative; }
+.seg button.on.share { background: #2563eb; border-color: #2563eb; }
+.seg button.on.duplicate { background: #7c3aed; border-color: #7c3aed; }
+.seg button.on.blank { background: #0891b2; border-color: #0891b2; }
+.seg button.on.skip { background: #6b7280; border-color: #6b7280; }
+.slide-desc {
+  font-size: 11px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-left: 2px solid var(--accent); padding-left: 5px; margin: 2px 0;
+}
+.desc-editor { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.desc-editor textarea {
+  font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--border);
+  border-radius: 6px; padding: 4px 6px; resize: vertical;
+}

@@ -14,6 +14,7 @@ import { api, ApiError, type EditStatus, type Project } from "./api";
 import { RunNode, SlideNode, type LayerMark, type RunFlowNode, type SlideFlowNode, type Step } from "./SlideNode";
 import { BranchEdge, type BranchFlowEdge } from "./BranchEdge";
 import { collapseView, findRuns } from "./collapse";
+import { BranchPlanner } from "./BranchPlanner";
 
 const nodeTypes = { slide: SlideNode, run: RunNode };
 const edgeTypes = { branch: BranchEdge };
@@ -46,6 +47,8 @@ export default function App() {
   const [layerId, setLayerId] = useState<string | null>(null); // null = Base（共通）
   const [blankForm, setBlankForm] = useState<{ layouts: { part: string; name: string; type: string }[]; layout: string; title: string } | null>(null);
   const moreMenu = useRef<HTMLDetailsElement>(null);
+  /** 新しいBranchの作成パネル(base: 元にするBranch、until: ここまで共有) */
+  const [planner, setPlanner] = useState<{ base: string | null; until: string | null } | null>(null);
   const { screenToFlowPosition, fitView, setViewport, setCenter, getZoom } = useReactFlow();
 
   const run = useCallback(async (fn: () => Promise<Project | void>) => {
@@ -180,6 +183,7 @@ export default function App() {
             order: s ? s.order : null,
             title: s?.title ?? n.slide,
             lines: s?.lines ?? [],
+            description: s?.description ?? "",
             steps: steps.get(n.id) ?? [],
             inActive: inActive(n.id),
             activeColor: activeBranch?.color ?? null,
@@ -317,8 +321,53 @@ export default function App() {
     if (Object.keys(positions).length) run(() => api.moveNodes(positions));
   };
 
+  /** 選択中のBranchの最後から dst に合流するときの続きの候補(サーバの merge_options と同じ考え方) */
+  const mergeOptions = (dst: string) => {
+    if (!project || !activeBranch) return [];
+    const seq = new Set(activeBranch.nodes);
+    const out: { branches: string[]; nodes: string[]; ok: boolean }[] = [];
+    for (const b of project.branches) {
+      if (b.name === active || !b.nodes.includes(dst)) continue;
+      const rest = b.nodes.slice(b.nodes.indexOf(dst));
+      const same = out.find((o) => o.nodes.join() === rest.join());
+      if (same) same.branches.push(b.name);
+      else out.push({ branches: [b.name], nodes: rest, ok: !rest.some((x) => seq.has(x)) });
+    }
+    return out;
+  };
+
+  const doMerge = (dst: string, follow: string | null, count: number) =>
+    run(async () => {
+      const p = await api.merge(active!, dst, follow);
+      setNotice(`「${active}」の最後から合流しました（${follow ?? "他のBranch"}の続き ${count}枚を引き継ぎ）`);
+      return p;
+    });
+
   const onConnect = (c: Connection) => {
     if (!active) return setError("先にBranchを選んでください");
+    // 最後のスライドから他のBranchのスライドへつないだら、そのBranchの続きを引き継いで合流する
+    const srcRun = runs.find((r) => r.id === c.source);
+    const dstRun = runs.find((r) => r.id === c.target);
+    const srcId = srcRun ? srcRun.nodes[srcRun.nodes.length - 1] : c.source;
+    const dstId = dstRun ? dstRun.nodes[0] : c.target;
+    // つなぎ元が選択中のBranchに無いとつなげない。どのスライドで、どのBranchにあるかを示す
+    if (activeBranch && activeBranch.nodes.length > 0 && !activeBranch.nodes.includes(srcId)) {
+      const sl = slideIndex.get(nodeById.get(srcId)?.slide ?? "");
+      const on = project!.branches.filter((b) => b.nodes.includes(srcId)).map((b) => `「${b.name}」`);
+      return setError(
+        `つなぎ元の「#${sl?.order ?? "?"} ${sl?.title || "（無題）"}」は、選択中のBranch「${active}」の経路にありません。` +
+          (on.length
+            ? `このスライドは${on.join("・")}の経路にあります。そのBranchの経路を変えるなら、右の「Branch」で選んでからつないでください。`
+            : `どのBranchにも入っていないスライドです。「${active}」に入れるなら、カードを選んで「末尾に追加」を使うか、「${active}」上のカードからこのカードへつないでください。`),
+      );
+    }
+    const last = activeBranch?.nodes[activeBranch.nodes.length - 1];
+    if (srcId === last && !activeBranch?.nodes.includes(dstId)) {
+      const opts = mergeOptions(dstId).filter((o) => o.ok);
+      if (opts.length === 1 && opts[0].nodes.length > 1) return doMerge(dstId, opts[0].branches[0], opts[0].nodes.length);
+      if (opts.length > 1)
+        setNotice("合流先を通るBranchが複数あります。1枚だけつなぎました。続きを引き継ぐときは、合流先のカードを選んで「ここに合流」を使ってください");
+    }
     // まとめた区間につなぐときは、出る側は区間の末尾・入る側は区間の先頭
     const src = runs.find((r) => r.id === c.source);
     const dst = runs.find((r) => r.id === c.target);
@@ -555,11 +604,38 @@ export default function App() {
               ))}
             </ul>
             <div className="row">
-              <button onClick={() => newBranch()}>＋ 新規</button>
+              <button onClick={() => setPlanner({ base: active, until: null })}>＋ 新規</button>
               <button disabled={!active} onClick={() => newBranch(active!)}>複製</button>
               <button disabled={!active} onClick={renameBranch}>名前変更</button>
               <button disabled={!active} className="danger" onClick={deleteBranch}>削除</button>
             </div>
+            {planner && (
+              <>
+                <h2 style={{ marginTop: 12 }}>新しいBranch</h2>
+                <BranchPlanner
+                  key={`${planner.base}|${planner.until}`}
+                  branches={project.branches}
+                  initialBase={planner.base}
+                  until={planner.until}
+                  label={(nid) => {
+                    const s = slideIndex.get(nodeById.get(nid)?.slide ?? "");
+                    return s ? `#${s.order} ${s.title || "（無題）"}` : "削除済み";
+                  }}
+                  describe={(nid) => slideIndex.get(nodeById.get(nid)?.slide ?? "")?.description ?? ""}
+                  busy={busy}
+                  disabledReason={editing ? "PowerPointで編集中は、複製・空のスライドを作れません" : null}
+                  onCancel={() => setPlanner(null)}
+                  onCreate={(name, rows) =>
+                    run(async () => {
+                      const p = await api.createBranchPlanned(name, rows);
+                      setPlanner(null);
+                      setActive(name);
+                      return p;
+                    })
+                  }
+                />
+              </>
+            )}
           </section>
 
           <section>
@@ -664,13 +740,38 @@ export default function App() {
               <div className="sel-title">
                 {selSlide ? `#${selSlide.order} ${selSlide.title || "（無題）"}` : "削除済みスライド"}
               </div>
+              {selSlide && (
+                <DescriptionEditor
+                  key={selSlide.id + "|" + selSlide.description}
+                  initial={selSlide.description}
+                  shared={project.nodes.filter((n) => n.slide === selSlide.id).length > 1 || project.branches.filter((b) => b.nodes.includes(sel.id)).length > 1}
+                  onSave={(text) => run(() => api.setDescription(selSlide.id, text))}
+                />
+              )}
               <div className="row">
                 {activeBranch && !selInActive && (
                   <button onClick={() => setPath([...activeBranch.nodes, sel.id])}>「{active}」の末尾に追加</button>
                 )}
+                {activeBranch &&
+                  !selInActive &&
+                  activeBranch.nodes.length > 0 &&
+                  mergeOptions(sel.id).map((o) => (
+                    <button
+                      key={o.branches.join()}
+                      disabled={!o.ok}
+                      onClick={() => doMerge(sel.id, o.branches[0], o.nodes.length)}
+                      title={
+                        o.ok
+                          ? `「${active}」の最後のスライドの次にここを通り、「${o.branches.join("・")}」と同じ順で最後まで進みます`
+                          : "続きに、このBranchで既に通ったスライドが含まれるため合流できません"
+                      }
+                    >
+                      「{active}」の最後からここに合流（{o.branches.join("・")}の続き {o.nodes.length}枚）
+                    </button>
+                  ))}
                 {activeBranch && selInActive && (
                   <>
-                    <button onClick={() => newBranch(active!, sel.id)}>ここから分岐</button>
+                    <button onClick={() => setPlanner({ base: active, until: sel.id })}>ここから分岐</button>
                     <button onClick={() => setPath(activeBranch.nodes.filter((x) => x !== sel.id))}>「{active}」から外す</button>
                   </>
                 )}
@@ -782,7 +883,7 @@ export default function App() {
                 {activeBranch.nodes.map((nid, i) => {
                   const s = slideIndex.get(nodeById.get(nid)?.slide ?? "");
                   return (
-                    <li key={nid} className={nid === selected ? "sel" : ""} onClick={() => focusNode(nid)}>
+                    <li key={nid} className={nid === selected ? "sel" : ""} onClick={() => focusNode(nid)} title={s?.description || undefined}>
                       <span className="pno">{i + 1}</span>
                       <span className="ptitle">{s ? `#${s.order} ${s.title || "（無題）"}` : "削除済み"}</span>
                       <span className="pbtn">
@@ -830,6 +931,30 @@ export default function App() {
         </aside>
       </main>
     </div>
+  );
+}
+
+/** スライドの説明の編集欄。フォーカスが外れたとき(または⌘Enter)に保存する */
+function DescriptionEditor({ initial, shared, onSave }: { initial: string; shared: boolean; onSave: (text: string) => void }) {
+  const [text, setText] = useState(initial);
+  const save = () => {
+    if (text.trim() !== initial.trim()) onSave(text);
+  };
+  return (
+    <label className="desc-editor">
+      説明{shared && <span className="muted">（共有しているBranchすべてに表示）</span>}
+      <textarea
+        value={text}
+        rows={2}
+        maxLength={500}
+        placeholder="このスライドの簡単な内容（アプリ内だけのメモ。PPTXには書き出しません）"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) (e.target as HTMLTextAreaElement).blur();
+        }}
+      />
+    </label>
   );
 }
 

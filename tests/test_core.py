@@ -172,3 +172,50 @@ def test_real_sample(tmp_path):
         out, _ = export_branch(p, b)
         assert check_package(out) == []
         assert slide_ids(out) == [s["id"] for _, s in p.path_slides(b)]
+
+
+def test_descriptions(proj, tmp_path):
+    sid = proj.slides[1]["id"]
+    proj.set_description(sid, "  背景の説明。結果の前に置く  ")
+    proj.save()
+    p = Project(proj.root)
+    assert p.descriptions == {sid: "背景の説明。結果の前に置く"}
+    assert p.to_dict()["slides"][1]["description"] == "背景の説明。結果の前に置く"
+    assert p.to_dict()["slides"][0]["description"] == ""
+    r = p.duplicate_slide(sid)  # 複製すると説明も引き継ぐ
+    assert Project(proj.root).descriptions[r["slide"]] == "背景の説明。結果の前に置く"
+    p = Project(proj.root)
+    p.set_description(sid, "")
+    p.save()
+    assert sid not in Project(proj.root).descriptions
+    with pytest.raises(ProjectError):
+        p.set_description("s-none", "x")
+    # 説明は書き出したPPTXには入らない
+    out, _ = export_branch(p, "main", tmp_path / "o.pptx")
+    assert not any("背景の説明".encode() in b for b in Package.open(out).parts.values())
+
+
+def test_merge_into(proj):
+    n = nodes(proj)
+    extra = proj.add_node(proj.slides[2]["id"])["id"]
+    proj.create_branch("dev")
+    proj.set_branch_nodes("dev", [n[0], extra])
+    # main の #4 に合流 → #4, #5 を引き継ぐ
+    assert proj.merge_options("dev", n[3]) == [{"branches": ["main"], "nodes": n[3:], "ok": True}]
+    assert proj.merge_into("dev", n[3]) == n[3:]
+    assert proj.branch("dev")["nodes"] == [n[0], extra] + n[3:]
+    with pytest.raises(ProjectError, match="既に"):
+        proj.merge_into("dev", n[4])
+    # 続きが違うBranchが2つあるときは指定が必要
+    proj.create_branch("alt")
+    proj.set_branch_nodes("alt", [n[1], n[4]])
+    proj.create_branch("x")
+    proj.set_branch_nodes("x", [extra])
+    with pytest.raises(ProjectError, match="複数"):
+        proj.merge_into("x", n[1])
+    assert proj.merge_into("x", n[1], follow="alt") == [n[1], n[4]]
+    # 既に通ったスライドを含む続きには合流できない
+    proj.create_branch("y")
+    proj.set_branch_nodes("y", [n[4]])
+    with pytest.raises(ProjectError, match="合流できません"):
+        proj.merge_into("y", n[3])

@@ -84,6 +84,10 @@ def create_app(project_root: str | Path) -> FastAPI:
     def create_branch(name: str = Body(...), base: str | None = Body(None), until: str | None = Body(None)):
         return mutate(lambda p: p.create_branch(name, base, until) and None)
 
+    @app.post("/api/branches/planned")
+    def create_branch_planned(name: str = Body(...), plan: list[dict] = Body(...)):
+        return mutate(lambda p: p.create_branch_planned(name, plan))
+
     @app.patch("/api/branches/{name}")
     def update_branch(name: str, new_name: str | None = Body(None), nodes: list[str] | None = Body(None)):
         def op(p: Project):
@@ -96,6 +100,10 @@ def create_app(project_root: str | Path) -> FastAPI:
     @app.delete("/api/branches/{name}")
     def delete_branch(name: str):
         return mutate(lambda p: p.delete_branch(name))
+
+    @app.post("/api/branches/{name}/merge")
+    def merge(name: str, target: str = Body(...), follow: str | None = Body(None)):
+        return mutate(lambda p: {"added": p.merge_into(name, target, follow)})
 
     @app.post("/api/branches/{name}/connect")
     def connect(name: str, source: str = Body(...), target: str = Body(...)):
@@ -157,6 +165,10 @@ def create_app(project_root: str | Path) -> FastAPI:
     def add_blank(layout: str | None = Body(None), title: str = Body(""), branch: str | None = Body(None),
                   after: str | None = Body(None)):
         return mutate(lambda p: p.add_blank_slide(layout, title, branch, after))
+
+    @app.put("/api/slides/{sid}/description")
+    def set_description(sid: str, text: str = Body(..., embed=True)):
+        return mutate(lambda p: p.set_description(sid, text))
 
     @app.get("/api/edit")
     def edit_status():

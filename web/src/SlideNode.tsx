@@ -21,6 +21,7 @@ export type SlideNodeData = {
   order: number | null; // Base内の並び(1始まり)。削除済みなら null
   title: string;
   lines: string[];
+  description: string;
   steps: Step[];
   inActive: boolean;
   activeColor: string | null;
@@ -62,7 +63,12 @@ export function SlideNode({ data, selected }: NodeProps<SlideFlowNode>) {
         </span>
       </div>
       <div className="slide-title">{data.title || "（無題）"}</div>
-      {data.lines.slice(0, 2).map((l, i) => (
+      {data.description && (
+        <div className="slide-desc" title={data.description}>
+          {data.description}
+        </div>
+      )}
+      {data.lines.slice(0, data.description ? 1 : 2).map((l, i) => (
         <div key={i} className="slide-line">
           {l}
         </div>

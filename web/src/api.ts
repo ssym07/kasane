@@ -1,4 +1,11 @@
-export type Slide = { id: string; sldId: string; title: string; lines: string[]; shapes: Record<string, string> };
+export type Slide = {
+  id: string;
+  sldId: string;
+  title: string;
+  lines: string[];
+  shapes: Record<string, string>;
+  description: string;
+};
 export type GNode = { id: string; slide: string; x: number; y: number };
 export type GEdge = { source: string; target: string; branches: string[] };
 export type Branch = { name: string; color: string; nodes: string[] };
@@ -82,9 +89,13 @@ export const api = {
   removeNode: (id: string) => call<Project>("DELETE", `/nodes/${enc(id)}`),
   createBranch: (name: string, base?: string, until?: string) =>
     call<Project>("POST", "/branches", { name, base: base ?? null, until: until ?? null }),
+  createBranchPlanned: (name: string, plan: { node: string; action: string }[]) =>
+    call<Project>("POST", "/branches/planned", { name, plan }),
   updateBranch: (name: string, patch: { new_name?: string; nodes?: string[] }) =>
     call<Project>("PATCH", `/branches/${enc(name)}`, patch),
   deleteBranch: (name: string) => call<Project>("DELETE", `/branches/${enc(name)}`),
+  merge: (name: string, target: string, follow: string | null) =>
+    call<Project>("POST", `/branches/${enc(name)}/merge`, { target, follow }),
   connect: (name: string, source: string, target: string) =>
     call<Project>("POST", `/branches/${enc(name)}/connect`, { source, target }),
   export: (branch: string | null, layer: string | null) =>
@@ -105,6 +116,7 @@ export const api = {
     call<Project>("POST", `/slides/${enc(slide)}/duplicate`, { branch, after }),
   editStatus: () => call<EditStatus>("GET", "/edit"),
   editStart: (layer: string | null, branch: string | null) => call<EditStatus>("POST", "/edit/start", { layer, branch }),
+  setDescription: (slide: string, text: string) => call<Project>("PUT", `/slides/${enc(slide)}/description`, { text }),
   layouts: () => call<{ part: string; name: string; type: string }[]>("GET", "/layouts"),
   addBlank: (layout: string | null, title: string, branch: string | null, after: string | null) =>
     call<Project>("POST", "/slides", { layout, title, branch, after }),

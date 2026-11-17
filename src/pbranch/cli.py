@@ -102,6 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     a = sub.add_parser("slides", help="スライド一覧")
     a.add_argument("project")
 
+    a = sub.add_parser("describe", help="スライドに説明(簡単な内容のメモ)を付ける。空文字で削除")
+    a.add_argument("project")
+    a.add_argument("slide")
+    a.add_argument("text")
+
     a = sub.add_parser("branch")
     bsub = a.add_subparsers(dest="bcmd", required=True)
     x = bsub.add_parser("list"); x.add_argument("project")
@@ -114,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("nodes", nargs="*")
     x = bsub.add_parser("connect", help="src の次に dst を通る"); x.add_argument("project"); x.add_argument("name")
     x.add_argument("src"); x.add_argument("dst")
+    x = bsub.add_parser("merge", help="最後のスライドから dst に合流し、他のBranchの続きを引き継ぐ")
+    x.add_argument("project"); x.add_argument("name"); x.add_argument("dst")
+    x.add_argument("--follow", help="続きを引き継ぐBranch(合流先を通るBranchが複数あるとき)")
 
     a = sub.add_parser("node")
     nsub = a.add_subparsers(dest="ncmd", required=True)
@@ -186,6 +194,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "slides":
             for i, s in enumerate(p.slides, 1):
                 print("%2d %s sldId=%s 図形%d  %s" % (i, s["id"], s["sldId"], len(s["shapes"]), s["title"]))
+                if p.descriptions.get(s["id"]):
+                    print("      説明: %s" % p.descriptions[s["id"]])
+        elif args.cmd == "describe":
+            p.set_description(args.slide, args.text)
+            p.save()
         elif args.cmd == "branch":
             if args.bcmd == "list":
                 for b in p.branches:
@@ -204,6 +217,8 @@ def main(argv: list[str] | None = None) -> int:
                     p.set_branch_nodes(args.name, args.nodes)
                 elif args.bcmd == "connect":
                     p.connect(args.name, args.src, args.dst)
+                elif args.bcmd == "merge":
+                    print("引き継いだノード: %d" % len(p.merge_into(args.name, args.dst, args.follow)))
                 p.save()
                 cmd_status(p)
         elif args.cmd == "node":
