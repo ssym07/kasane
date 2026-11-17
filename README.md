@@ -275,6 +275,7 @@ pbranch open ~/Documents/発表.pptx
 ./mac/build.sh                # 全部入りの Kasane.app をビルドして /Applications に入れる
 ./mac/build.sh --no-install   # mac/build/Kasane.app を作るだけ
 ./mac/build.sh --dev          # 同梱せず、uv tool install した pbranch を使う（開発用）
+./mac/release.sh              # DMG を作って GitHub Releases に v<バージョン> を公開（--dmg-only で DMG だけ）
 ```
 
 - 全部入りのアプリは、Python（uv が管理する配布用 Python）・pbranch と依存ライブラリ・GUI（web/dist）を `Contents/Resources/python` に同梱する。他のMacに Python や uv が無くても動く（約120MB、ビルドしたMacと同じCPU向け）。ビルドには uv・pnpm・Xcode（swiftc）が必要。
