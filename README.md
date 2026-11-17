@@ -269,6 +269,18 @@ pbranch open ~/Documents/発表.pptx
 
 `pbranch open` は、PPTXの隣に `発表.pbranch`（プロジェクト）が無ければ作り、あれば開いて、GUIを起動しブラウザで開く（元のPPTXは書き換えない）。プロジェクトのフォルダ（`発表.pbranch`）を指定してもよい。ポート8765が使われていれば次の空き番号を使うので、複数の資料を同時に開ける。終了は Ctrl-C。
 
+### Macアプリ（Kasane）
+
+```sh
+./mac/build.sh     # Kasane.app をビルドして ~/Applications に入れる（上の uv tool install の後に）
+```
+
+- PPTXを右クリック →「このアプリで開く」→ Kasane、またはPPTX（か `.pbranch`）を Kasane のアイコンにドラッグ&ドロップで開く。単体で起動するとファイルを選ぶ画面が出る。
+- 資料ごとにウィンドウが開き、裏で `pbranch open` を起動してその画面を表示する。ウィンドウを閉じる（アプリを終了する）とサーバも止まる。同じプロジェクトを2回開いても、既にあるウィンドウが前に出るだけ。
+- PPTXをダブルクリックしたときの既定のアプリ（PowerPoint）は変えない。
+- 書き出したファイルのダウンロードは「ダウンロード」フォルダへ。名前の入力や確認はMacのダイアログで出る。
+- ソースは `mac/`（`main.swift`: アプリ本体、`Info.plist`: 開けるファイルの種類、`make_icon.swift`: アイコン）。Xcode（swiftc）が必要。
+
 個別のコマンドで行う場合: `pbranch init 発表.pbranch 発表.pptx`（作成）、`pbranch serve 発表.pbranch`（起動）。
 
 GUIでの操作:

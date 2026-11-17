@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>Kasane</string>
+	<key>CFBundleDisplayName</key><string>Kasane</string>
+	<key>CFBundleIdentifier</key><string>local.kasane.pbranch</string>
+	<key>CFBundleExecutable</key><string>Kasane</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>0.1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSHumanReadableCopyright</key><string>Presentation Branch &amp; Layer</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+	<!-- 127.0.0.1 の pbranch サーバを表示する -->
+	<key>NSAppTransportSecurity</key>
+	<dict><key>NSAllowsLocalNetworking</key><true/></dict>
+	<!-- build.sh が pbranch コマンドの場所を書き込む -->
+	<key>PBranchCLI</key><string></string>
+	<!-- 「このアプリで開く」とアイコンへのドロップ。既定のアプリ(PowerPoint)は変えない(Alternate) -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key><string>PowerPoint プレゼンテーション</string>
+			<key>CFBundleTypeRole</key><string>Editor</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array><string>org.openxmlformats.presentationml.presentation</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>pbranch プロジェクト</string>
+			<key>CFBundleTypeRole</key><string>Editor</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array><string>public.folder</string></array>
+		</dict>
+	</array>
+</dict>
+</plist>
