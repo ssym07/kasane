@@ -10,7 +10,7 @@ import {
   type Connection,
   type OnNodeDrag,
 } from "@xyflow/react";
-import { api, ApiError, type EditStatus, type Project } from "./api";
+import { api, ApiError, type EditStatus, type PreviewStatus, type Project } from "./api";
 import { RunNode, SlideNode, type LayerMark, type RunFlowNode, type SlideFlowNode, type Step } from "./SlideNode";
 import { BranchEdge, type BranchFlowEdge } from "./BranchEdge";
 import { collapseView, findRuns } from "./collapse";
@@ -26,7 +26,8 @@ type AppNode = SlideFlowNode | RunFlowNode;
 /** 起動時・自動配置後の表示倍率。これより縮めないと全体が入らないときは、選択中のBranchの先頭から表示する */
 const HOME_ZOOM = 0.85;
 const CARD_W = 214;
-const CARD_H = 84;
+/** サムネイル表示中は、表示上だけ行の間隔をこの倍率で広げる(保存する座標は変えない) */
+const THUMB_Y = 1.6;
 /** 表示範囲としてスライドの外側に取る余白(キャンバス座標) */
 const EXTENT_PAD = 320;
 
@@ -45,6 +46,17 @@ export default function App() {
   const homed = useRef(false);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [edit, setEdit] = useState<EditStatus>({ active: false });
+  const [previews, setPreviews] = useState<PreviewStatus | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [thumbs, setThumbs] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("pbranch.thumbs") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const yScale = thumbs ? THUMB_Y : 1;
+  const CARD_H = thumbs ? 210 : 84;
   const [layerId, setLayerId] = useState<string | null>(null); // null = Base（共通）
   const [blankForm, setBlankForm] = useState<{ layouts: { part: string; name: string; type: string }[]; layout: string; title: string } | null>(null);
   const moreMenu = useRef<HTMLDetailsElement>(null);
@@ -117,6 +129,32 @@ export default function App() {
       return p;
     });
 
+  // プレビュー画像: プロジェクトかレイヤーが変わったら取り直し、作成中は少し待って取り直す
+  useEffect(() => {
+    if (!project) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      try {
+        const st = await api.previews(layerId);
+        if (!alive) return;
+        setPreviews(st);
+        if (st.running) timer = setTimeout(load, 1500);
+      } catch {
+        /* プレビューは補助機能なので、失敗しても他は使える */
+      }
+    };
+    load();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [project?.manifest.updated, layerId]);
+  const previewOf = (slideId: string | undefined) => {
+    const key = slideId ? previews?.images[slideId] : undefined;
+    return key ? api.previewUrl(key) : null;
+  };
+
   // 選択中のBranchが消えたら先頭へ
   useEffect(() => {
     if (!project) return;
@@ -178,13 +216,14 @@ export default function App() {
         out.push({
           id: n.id,
           type: "slide",
-          position: { x: n.x - (view.shift.get(n.id) ?? 0), y: n.y },
+          position: { x: n.x - (view.shift.get(n.id) ?? 0), y: n.y * yScale },
           selected: sel.has(n.id),
           data: {
             order: s ? s.order : null,
             title: s?.title ?? n.slide,
             lines: s?.lines ?? [],
             description: s?.description ?? "",
+            thumb: thumbs ? previewOf(n.slide) : undefined,
             steps: steps.get(n.id) ?? [],
             inActive: inActive(n.id),
             activeColor: activeBranch?.color ?? null,
@@ -205,7 +244,7 @@ export default function App() {
         out.push({
           id: r.id,
           type: "run",
-          position: { x: first.x - (view.shift.get(first.id) ?? 0), y: first.y },
+          position: { x: first.x - (view.shift.get(first.id) ?? 0), y: first.y * yScale },
           draggable: false,
           data: {
             fromOrder: s0?.order ?? null,
@@ -222,7 +261,7 @@ export default function App() {
       }
       return out;
     });
-  }, [project, slideIndex, nodeById, activeBranch, view, collapsed, runs, expanded, collapseRun, layerMarkOf, setNodes]);
+  }, [project, slideIndex, nodeById, activeBranch, view, collapsed, runs, expanded, collapseRun, layerMarkOf, setNodes, thumbs, previews]);
 
   // 導出エッジを、通るBranchごとに1本ずつ描く(まとめた区間の内側は描かない)
   const edges: BranchFlowEdge[] = useMemo(() => {
@@ -262,7 +301,7 @@ export default function App() {
     const heads = new Set(collapsed.map((r) => r.nodes[0]));
     const pts = (project?.nodes ?? [])
       .filter((n) => !view.hidden.has(n.id) || heads.has(n.id))
-      .map((n) => ({ x: n.x - (view.shift.get(n.id) ?? 0), y: n.y }));
+      .map((n) => ({ x: n.x - (view.shift.get(n.id) ?? 0), y: n.y * yScale }));
     if (pts.length === 0) return { extent: undefined, minZoom: 0.1 };
     const x0 = Math.min(...pts.map((p) => p.x)) - EXTENT_PAD;
     const y0 = Math.min(...pts.map((p) => p.y)) - EXTENT_PAD;
@@ -273,7 +312,7 @@ export default function App() {
       extent: [[x0, y0], [x1, y1]] as [[number, number], [number, number]],
       minZoom: Math.max(0.1, Math.min(HOME_ZOOM, fit)),
     };
-  }, [project, view, collapsed, canvasSize]);
+  }, [project, view, collapsed, canvasSize, yScale, CARD_H]);
   /** 読める倍率で表示する。全体が入るなら全体、入らなければ選択中のBranchの先頭から */
   const home = useCallback(() => {
     const el = canvasRef.current;
@@ -295,7 +334,7 @@ export default function App() {
       { x: 48 - Math.min(...xs) * HOME_ZOOM, y: el.clientHeight / 2 - centerY * HOME_ZOOM, zoom: HOME_ZOOM },
       { duration: 200 },
     );
-  }, [nodes, activeBranch, view, fitView, setViewport]);
+  }, [nodes, activeBranch, view, fitView, setViewport, CARD_H]);
 
   // 最初にノードが揃ったときに1回だけ
   useEffect(() => {
@@ -317,7 +356,7 @@ export default function App() {
     const positions = Object.fromEntries(
       moved
         .filter((n) => n.type === "slide")
-        .map((n) => [n.id, { x: Math.round(n.position.x + (view.shift.get(n.id) ?? 0)), y: Math.round(n.position.y) }]),
+        .map((n) => [n.id, { x: Math.round(n.position.x + (view.shift.get(n.id) ?? 0)), y: Math.round(n.position.y / yScale) }]),
     );
     if (Object.keys(positions).length) run(() => api.moveNodes(positions));
   };
@@ -414,7 +453,7 @@ export default function App() {
 
   const addSlide = (slideId: string) => {
     const center = screenToFlowPosition({ x: window.innerWidth / 2 - 160, y: window.innerHeight / 2 });
-    run(() => api.addNode(slideId, Math.round(center.x), Math.round(center.y), active ?? undefined));
+    run(() => api.addNode(slideId, Math.round(center.x), Math.round(center.y / yScale), active ?? undefined));
   };
 
   const removeNode = (id: string) => {
@@ -581,6 +620,8 @@ export default function App() {
               } else setSelected(n.id);
             }}
             onPaneClick={() => setSelected(null)}
+            onNodeMouseEnter={(_e, n) => setHovered(n.id)}
+            onNodeMouseLeave={() => setHovered(null)}
             deleteKeyCode={null}
             minZoom={minZoom}
             translateExtent={extent}
@@ -590,6 +631,40 @@ export default function App() {
             <MiniMap pannable zoomable />
           </ReactFlow>
           <div className="hint">ノード右端の点から別のノードへドラッグ → 選択中のBranchでその順に通る</div>
+          <label className="thumb-toggle" title="カードにスライドの画像を表示します（Quick Look で作成）">
+            <input
+              type="checkbox"
+              checked={thumbs}
+              disabled={previews !== null && !previews.available}
+              onChange={(e) => {
+                setThumbs(e.target.checked);
+                try {
+                  localStorage.setItem("pbranch.thumbs", e.target.checked ? "1" : "0");
+                } catch {
+                  /* 保存できなくても表示は切り替わる */
+                }
+              }}
+            />
+            サムネイル{previews?.running && <span className="muted">（作成中…）</span>}
+          </label>
+          {(() => {
+            // カーソルを合わせたカード(なければ選択中のカード)を大きく表示
+            const nid = hovered ?? selected;
+            const run_ = nid ? runs.find((r) => r.id === nid) : undefined;
+            const node = nid ? nodeById.get(run_ ? run_.nodes[0] : nid) : undefined;
+            const url = previewOf(node?.slide);
+            if (!node || !url) return null;
+            const s = slideIndex.get(node.slide);
+            return (
+              <div className="preview-pop">
+                <img src={url} alt="" />
+                <div className="cap">
+                  {s ? `#${s.order} ${s.title || "（無題）"}` : ""}
+                  {layer && <span className="muted"> · {layer.name}</span>}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         <aside>

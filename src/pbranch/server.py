@@ -28,6 +28,9 @@ def create_app(project_root: str | Path) -> FastAPI:
     app = FastAPI(title="pbranch")
     lock = threading.Lock()
     session = EditSession(root)
+    from .preview import Previews
+
+    previews = Previews(root)
 
     def watch():
         """PowerPointでの保存を待ち受けて読み戻す。"""
@@ -177,6 +180,26 @@ def create_app(project_root: str | Path) -> FastAPI:
     @app.put("/api/slides/{sid}/description")
     def set_description(sid: str, text: str = Body(..., embed=True)):
         return mutate(lambda p: p.set_description(sid, text))
+
+    @app.get("/api/previews")
+    def get_previews(layer: str | None = None):
+        """スライドID -> 画像のキー。足りない画像は裏で作り始める。"""
+        lid = None
+        if layer:
+            try:
+                lid = Project(root).layer(layer)["id"]
+            except ProjectError as e:
+                raise HTTPException(400, str(e))
+        previews.ensure(lid)
+        return previews.status(lid)
+
+    @app.get("/api/previews/img/{key}.png")
+    def preview_image(key: str):
+        f = previews.image(key)
+        if f is None:
+            raise HTTPException(404)
+        # 内容ハッシュが名前なので、ずっとキャッシュしてよい
+        return FileResponse(f, media_type="image/png", headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
     @app.get("/api/history")
     def history():

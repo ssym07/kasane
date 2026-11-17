@@ -76,6 +76,8 @@ export type HistoryDiff = {
   layers: { added: string[]; removed: string[]; changed: { name: string; renamed_from: string | null; slides: string[] }[] };
 };
 
+export type PreviewStatus = { available: boolean; running: boolean; images: Record<string, string>; error: string | null };
+
 export class ApiError extends Error {}
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -148,5 +150,7 @@ export const api = {
   commit: (message: string) => call<Revision>("POST", "/history/commit", { message }),
   historyDiff: (a: string, b: string) => call<HistoryDiff>("GET", `/history/diff?a=${enc(a)}&b=${enc(b)}`),
   restore: (rev: string) => call<Project>("POST", "/history/restore", { rev }),
+  previews: (layer: string | null) => call<PreviewStatus>("GET", "/previews" + (layer ? `?layer=${enc(layer)}` : "")),
+  previewUrl: (key: string) => `/api/previews/img/${key}.png`,
   downloadUrl: (name: string) => `/api/exports/${enc(name)}`,
 };

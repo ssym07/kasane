@@ -59,6 +59,8 @@ export type SlideNodeData = {
   title: string;
   lines: string[];
   description: string;
+  /** サムネイル表示中なら画像のURL */
+  thumb?: string | null;
   steps: Step[];
   inActive: boolean;
   activeColor: string | null;
@@ -93,13 +95,16 @@ export function SlideNode({ data, selected }: NodeProps<SlideFlowNode>) {
         )}
         <Steps steps={data.steps} />
       </div>
+      {data.thumb !== undefined && (
+        <div className="thumb">{data.thumb ? <img src={data.thumb} alt="" draggable={false} /> : <span className="muted">画像を準備中…</span>}</div>
+      )}
       <div className="slide-title">{data.title || "（無題）"}</div>
-      {data.description && (
+      {data.thumb === undefined && data.description && (
         <div className="slide-desc" title={data.description}>
           {data.description}
         </div>
       )}
-      {data.lines.slice(0, data.description ? 1 : 2).map((l, i) => (
+      {data.thumb === undefined && data.lines.slice(0, data.description ? 1 : 2).map((l, i) => (
         <div key={i} className="slide-line">
           {l}
         </div>

@@ -219,3 +219,16 @@ details[open] summary h2::before { content: "▾ "; }
 .diff .del { color: var(--danger); }
 .diff .chg { color: var(--text); }
 .diff .sub { margin-left: 12px; }
+.thumb { margin: 4px 0; border-radius: 4px; overflow: hidden; background: var(--hover); min-height: 40px; display: flex; align-items: center; justify-content: center; }
+.thumb img { width: 100%; display: block; }
+.thumb .muted { font-size: 11px; padding: 12px; }
+.thumb-toggle {
+  position: absolute; top: 10px; right: 12px; z-index: 5; display: flex; gap: 4px; align-items: center; font-size: 12px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px;
+}
+.preview-pop {
+  position: absolute; top: 10px; left: 12px; z-index: 5; width: 340px; pointer-events: none;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
+}
+.preview-pop img { width: 100%; display: block; border-radius: 4px; }
+.preview-pop .cap { font-size: 12px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
