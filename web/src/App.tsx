@@ -11,13 +11,22 @@ import {
   type OnNodeDrag,
 } from "@xyflow/react";
 import { api, ApiError, type Project } from "./api";
-import { SlideNode, type SlideFlowNode, type Step } from "./SlideNode";
+import { RunNode, SlideNode, type RunFlowNode, type SlideFlowNode, type Step } from "./SlideNode";
 import { BranchEdge, type BranchFlowEdge } from "./BranchEdge";
+import { collapseView, findRuns } from "./collapse";
 
-const nodeTypes = { slide: SlideNode };
+const nodeTypes = { slide: SlideNode, run: RunNode };
 const edgeTypes = { branch: BranchEdge };
 
 type Exported = { file: string; slides: number; label: string };
+type AppNode = SlideFlowNode | RunFlowNode;
+
+/** 起動時・自動配置後の表示倍率。これより縮めないと全体が入らないときは、選択中のBranchの先頭から表示する */
+const HOME_ZOOM = 0.85;
+const CARD_W = 214;
+const CARD_H = 84;
+/** 表示範囲としてスライドの外側に取る余白(キャンバス座標) */
+const EXTENT_PAD = 320;
 
 export default function App() {
   const [project, setProject] = useState<Project | null>(null);
@@ -27,9 +36,13 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [exported, setExported] = useState<Exported | null>(null);
   const [busy, setBusy] = useState(false);
-  const [nodes, setNodes, onNodesChange] = useNodesState<SlideFlowNode>([]);
+  const [nodes, setNodes, onNodesChange] = useNodesState<AppNode>([]);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const fileInput = useRef<HTMLInputElement>(null);
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const homed = useRef(false);
+  const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
+  const { screenToFlowPosition, fitView, setViewport, setCenter, getZoom } = useReactFlow();
 
   const run = useCallback(async (fn: () => Promise<Project | void>) => {
     setBusy(true);
@@ -60,6 +73,20 @@ export default function App() {
   const nodeById = useMemo(() => new Map(project?.nodes.map((n) => [n.id, n])), [project]);
   const activeBranch = project?.branches.find((b) => b.name === active) ?? null;
 
+  // 一本道の区間(展開したもの以外)をまとめる
+  const runs = useMemo(() => (project ? findRuns(project) : []), [project]);
+  const collapsed = useMemo(() => runs.filter((r) => !expanded.has(r.id)), [runs, expanded]);
+  const view = useMemo(() => collapseView(project?.nodes ?? [], collapsed), [project, collapsed]);
+  const runOf = (nid: string) => runs.find((r) => r.nodes.includes(nid));
+  const collapseRun = useCallback((id: string) => {
+    setExpanded((x) => {
+      const y = new Set(x);
+      y.delete(id);
+      return y;
+    });
+    setSelected(null);
+  }, []);
+
   // プロジェクト → React Flow のノード
   useEffect(() => {
     if (!project) return;
@@ -70,54 +97,163 @@ export default function App() {
         list.push({ branch: b.name, color: b.color, index: i + 1 });
         steps.set(nid, list);
       });
+    const inActive = (nid: string) => !!activeBranch?.nodes.includes(nid);
     setNodes((prev) => {
       const sel = new Set(prev.filter((n) => n.selected).map((n) => n.id));
-      return project.nodes.map((n) => {
+      const out: AppNode[] = [];
+      for (const n of project.nodes) {
+        if (view.hidden.has(n.id)) continue;
         const s = slideIndex.get(n.slide);
-        return {
+        out.push({
           id: n.id,
-          type: "slide" as const,
-          position: { x: n.x, y: n.y },
+          type: "slide",
+          position: { x: n.x - (view.shift.get(n.id) ?? 0), y: n.y },
           selected: sel.has(n.id),
           data: {
             order: s ? s.order : null,
             title: s?.title ?? n.slide,
             lines: s?.lines ?? [],
             steps: steps.get(n.id) ?? [],
-            inActive: !!activeBranch?.nodes.includes(n.id),
+            inActive: inActive(n.id),
+            activeColor: activeBranch?.color ?? null,
+            collapse: (() => {
+              const r = runs.find((x) => x.nodes[0] === n.id && expanded.has(x.id));
+              return r ? { count: r.nodes.length, onCollapse: () => collapseRun(r.id) } : undefined;
+            })(),
+          },
+        });
+      }
+      for (const r of collapsed) {
+        const first = nodeById.get(r.nodes[0])!;
+        const s0 = slideIndex.get(first.slide);
+        const s1 = slideIndex.get(nodeById.get(r.nodes[r.nodes.length - 1])!.slide);
+        const firstSteps = steps.get(r.nodes[0]) ?? [];
+        const lastSteps = new Map((steps.get(r.nodes[r.nodes.length - 1]) ?? []).map((x) => [x.branch, x.index]));
+        out.push({
+          id: r.id,
+          type: "run",
+          position: { x: first.x - (view.shift.get(first.id) ?? 0), y: first.y },
+          draggable: false,
+          data: {
+            fromOrder: s0?.order ?? null,
+            toOrder: s1?.order ?? null,
+            count: r.nodes.length,
+            first: s0?.title ?? "",
+            last: s1?.title ?? "",
+            steps: firstSteps.map((x) => ({ ...x, index: `${x.index}–${lastSteps.get(x.branch) ?? "?"}` })),
+            inActive: inActive(r.nodes[0]),
             activeColor: activeBranch?.color ?? null,
           },
-        };
-      });
+        });
+      }
+      return out;
     });
-  }, [project, slideIndex, activeBranch, setNodes]);
+  }, [project, slideIndex, nodeById, activeBranch, view, collapsed, runs, expanded, collapseRun, setNodes]);
 
-  // 導出エッジを、通るBranchごとに1本ずつ描く
+  // 導出エッジを、通るBranchごとに1本ずつ描く(まとめた区間の内側は描かない)
   const edges: BranchFlowEdge[] = useMemo(() => {
     if (!project) return [];
     const color = new Map(project.branches.map((b) => [b.name, b.color]));
-    return project.edges.flatMap((e) =>
-      e.branches.map((b, slot) => ({
-        id: `${e.source}->${e.target}@${b}`,
-        source: e.source,
-        target: e.target,
-        type: "branch" as const,
-        zIndex: b === active ? 1 : 0,
-        markerEnd: { type: MarkerType.ArrowClosed, color: color.get(b), width: 14, height: 14 },
-        data: { color: color.get(b) ?? "#888", slot, slots: e.branches.length, active: b === active, branch: b },
-      })),
+    const at = (nid: string) => view.hidden.get(nid) ?? nid;
+    return project.edges
+      .filter((e) => !(view.hidden.has(e.source) && view.hidden.get(e.source) === view.hidden.get(e.target)))
+      .flatMap((e) =>
+        e.branches.map((b, slot) => ({
+          id: `${e.source}->${e.target}@${b}`,
+          source: at(e.source),
+          target: at(e.target),
+          type: "branch" as const,
+          zIndex: b === active ? 1 : 0,
+          markerEnd: { type: MarkerType.ArrowClosed, color: color.get(b), width: 14, height: 14 },
+          data: { color: color.get(b) ?? "#888", slot, slots: e.branches.length, active: b === active, branch: b },
+        })),
+      );
+  }, [project, active, view]);
+
+  // ------------------------------------------------------------------ 表示位置
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setCanvasSize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [project === null]);
+
+  /**
+   * 動かせる範囲 = 表示中のスライドの外接矩形 + 余白。
+   * ドラッグ中に範囲が揺れないよう、保存済みの座標から求める。
+   * 縮小も、この範囲全体が画面に収まる倍率までに制限する。
+   */
+  const { extent, minZoom } = useMemo(() => {
+    const heads = new Set(collapsed.map((r) => r.nodes[0]));
+    const pts = (project?.nodes ?? [])
+      .filter((n) => !view.hidden.has(n.id) || heads.has(n.id))
+      .map((n) => ({ x: n.x - (view.shift.get(n.id) ?? 0), y: n.y }));
+    if (pts.length === 0) return { extent: undefined, minZoom: 0.1 };
+    const x0 = Math.min(...pts.map((p) => p.x)) - EXTENT_PAD;
+    const y0 = Math.min(...pts.map((p) => p.y)) - EXTENT_PAD;
+    const x1 = Math.max(...pts.map((p) => p.x)) + CARD_W + EXTENT_PAD;
+    const y1 = Math.max(...pts.map((p) => p.y)) + CARD_H + EXTENT_PAD;
+    const fit = canvasSize.w ? Math.min(canvasSize.w / (x1 - x0), canvasSize.h / (y1 - y0)) : 0.1;
+    return {
+      extent: [[x0, y0], [x1, y1]] as [[number, number], [number, number]],
+      minZoom: Math.max(0.1, Math.min(HOME_ZOOM, fit)),
+    };
+  }, [project, view, collapsed, canvasSize]);
+  /** 読める倍率で表示する。全体が入るなら全体、入らなければ選択中のBranchの先頭から */
+  const home = useCallback(() => {
+    const el = canvasRef.current;
+    const shown = nodes;
+    if (!el || shown.length === 0) return;
+    const xs = shown.map((n) => n.position.x);
+    const ys = shown.map((n) => n.position.y);
+    const w = Math.max(...xs) - Math.min(...xs) + CARD_W;
+    const h = Math.max(...ys) - Math.min(...ys) + CARD_H;
+    if (w * HOME_ZOOM <= el.clientWidth - 80 && h * HOME_ZOOM <= el.clientHeight - 80) {
+      fitView({ maxZoom: 1, duration: 200 });
+      return;
+    }
+    const startId = activeBranch?.nodes[0];
+    const start = shown.find((n) => n.id === (startId && (view.hidden.get(startId) ?? startId))) ?? shown[0];
+    const top = Math.min(...ys);
+    const centerY = h * HOME_ZOOM <= el.clientHeight - 80 ? top + h / 2 : start.position.y + CARD_H / 2;
+    setViewport(
+      { x: 48 - Math.min(...xs) * HOME_ZOOM, y: el.clientHeight / 2 - centerY * HOME_ZOOM, zoom: HOME_ZOOM },
+      { duration: 200 },
     );
-  }, [project, active]);
+  }, [nodes, activeBranch, view, fitView, setViewport]);
+
+  // 最初にノードが揃ったときに1回だけ
+  useEffect(() => {
+    if (!homed.current && nodes.length && activeBranch) {
+      homed.current = true;
+      requestAnimationFrame(() => home());
+    }
+  }, [nodes, activeBranch, home]);
+
+  /** 経路リストから選んだノードへ移動する(まとめた区間の中ならその区間へ) */
+  const focusNode = (nid: string) => {
+    setSelected(nid);
+    const target = nodes.find((n) => n.id === (view.hidden.get(nid) ?? nid));
+    if (target) setCenter(target.position.x + CARD_W / 2, target.position.y + CARD_H / 2, { zoom: Math.max(getZoom(), HOME_ZOOM), duration: 250 });
+  };
 
   // ------------------------------------------------------------------ 操作
-  const onNodeDragStop: OnNodeDrag<SlideFlowNode> = (_e, _n, moved) => {
-    const positions = Object.fromEntries(moved.map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }]));
-    run(() => api.moveNodes(positions));
+  const onNodeDragStop: OnNodeDrag<AppNode> = (_e, _n, moved) => {
+    const positions = Object.fromEntries(
+      moved
+        .filter((n) => n.type === "slide")
+        .map((n) => [n.id, { x: Math.round(n.position.x + (view.shift.get(n.id) ?? 0)), y: Math.round(n.position.y) }]),
+    );
+    if (Object.keys(positions).length) run(() => api.moveNodes(positions));
   };
 
   const onConnect = (c: Connection) => {
     if (!active) return setError("先にBranchを選んでください");
-    run(() => api.connect(active, c.source, c.target));
+    // まとめた区間につなぐときは、出る側は区間の末尾・入る側は区間の先頭
+    const src = runs.find((r) => r.id === c.source);
+    const dst = runs.find((r) => r.id === c.target);
+    run(() => api.connect(active, src ? src.nodes[src.nodes.length - 1] : c.source, dst ? dst.nodes[0] : c.target));
   };
 
   const newBranch = (base?: string, until?: string) => {
@@ -216,7 +352,7 @@ export default function App() {
           <button
             disabled={busy}
             onClick={async () => {
-              if (await run(() => api.layout())) setTimeout(() => fitView({ duration: 300 }), 50);
+              if (await run(() => api.layout())) homed.current = false;
             }}
           >
             自動配置
@@ -270,7 +406,7 @@ export default function App() {
       )}
 
       <main>
-        <div className="canvas">
+        <div className="canvas" ref={canvasRef}>
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -279,11 +415,16 @@ export default function App() {
             onNodesChange={onNodesChange}
             onNodeDragStop={onNodeDragStop}
             onConnect={onConnect}
-            onNodeClick={(_e, n) => setSelected(n.id)}
+            onNodeClick={(_e, n) => {
+              if (n.type === "run") {
+                setExpanded((x) => new Set(x).add(n.id));
+                setSelected(null);
+              } else setSelected(n.id);
+            }}
             onPaneClick={() => setSelected(null)}
             deleteKeyCode={null}
-            fitView
-            minZoom={0.1}
+            minZoom={minZoom}
+            translateExtent={extent}
           >
             <Background gap={24} />
             <Controls />
@@ -329,6 +470,17 @@ export default function App() {
                   </>
                 )}
                 {selSlide && <button onClick={() => addSlide(selSlide.id)} title="同じスライドを別の位置でもう一度通すとき">同じスライドのノードを追加</button>}
+                {(() => {
+                  const r = runOf(sel.id);
+                  return r && expanded.has(r.id) ? (
+                    <button
+                      onClick={() => collapseRun(r.id)}
+                      title={`この前後の一本道（${r.nodes.length}枚）を1つにまとめる`}
+                    >
+                      一本道をまとめる
+                    </button>
+                  ) : null;
+                })()}
                 <button className="danger" onClick={() => removeNode(sel.id)}>ノード削除</button>
               </div>
             </section>
@@ -344,7 +496,7 @@ export default function App() {
                 {activeBranch.nodes.map((nid, i) => {
                   const s = slideIndex.get(nodeById.get(nid)?.slide ?? "");
                   return (
-                    <li key={nid} className={nid === selected ? "sel" : ""} onClick={() => setSelected(nid)}>
+                    <li key={nid} className={nid === selected ? "sel" : ""} onClick={() => focusNode(nid)}>
                       <span className="pno">{i + 1}</span>
                       <span className="ptitle">{s ? `#${s.order} ${s.title || "（無題）"}` : "削除済み"}</span>
                       <span className="pbtn">

@@ -118,3 +118,11 @@ details[open] summary h2::before { content: "▾ "; }
 .slide-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slide-line { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slide-node .react-flow__handle { width: 10px; height: 10px; }
+.run-node {
+  cursor: pointer;
+  box-shadow: 4px 4px 0 -1px var(--card), 4px 4px 0 1px var(--border), 8px 8px 0 -1px var(--card), 8px 8px 0 1px var(--border);
+}
+.collapse-btn {
+  font-size: 11px; padding: 0 6px; line-height: 18px; border-radius: 9px; margin-left: 6px; margin-right: auto;
+  color: var(--muted);
+}
