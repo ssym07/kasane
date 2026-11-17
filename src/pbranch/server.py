@@ -311,10 +311,33 @@ def create_app(project_root: str | Path) -> FastAPI:
     return app
 
 
-def serve(project_root: str, host: str = "127.0.0.1", port: int = 8765) -> None:
+def free_port(host: str, start: int, tries: int = 50) -> int:
+    """start から順に、使われていないポートを探す(別のプロジェクトを同時に開けるように)。"""
+    import socket
+
+    for port in range(start, start + tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind((host, port))
+                return port
+            except OSError:
+                continue
+    raise OSError("空いているポートが見つかりません(%d〜%d)" % (start, start + tries - 1))
+
+
+def serve(project_root: str, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = False,
+          find_port: bool = False) -> None:
     import uvicorn
 
     if not WEB_DIST.exists():
         print("注意: web/dist がありません。`cd web && pnpm install && pnpm build` でGUIをビルドしてください(APIのみ起動します)。")
-    print("pbranch GUI: http://%s:%d" % (host, port))
+    if find_port:
+        port = free_port(host, port)
+    url = "http://%s:%d" % (host, port)
+    print("pbranch GUI: %s  (%s)" % (url, Path(project_root).resolve()), flush=True)
+    print("終了するには Ctrl-C", flush=True)
+    if open_browser:
+        import webbrowser
+
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run(create_app(project_root), host=host, port=port, log_level="warning")

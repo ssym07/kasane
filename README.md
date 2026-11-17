@@ -258,12 +258,18 @@ Research.pbranch/
 必要なもの: Python 3.13 と [uv](https://docs.astral.sh/uv/)、GUIのビルドに Node.js と pnpm。
 
 ```sh
-uv sync                                   # Python依存関係
+# 初回だけ: 準備とインストール（以後どこからでも pbranch が使える。コードの変更もそのまま反映される）
+uv sync
 (cd web && pnpm install && pnpm build)    # GUIのビルド（web/dist）
+uv tool install -e .
 
-uv run pbranch init Research.pbranch 発表.pptx   # PPTXからプロジェクトを作る（全スライドが main に並ぶ）
-uv run pbranch serve Research.pbranch            # GUI: http://127.0.0.1:8765
+# 使うとき: これだけ
+pbranch open ~/Documents/発表.pptx
 ```
+
+`pbranch open` は、PPTXの隣に `発表.pbranch`（プロジェクト）が無ければ作り、あれば開いて、GUIを起動しブラウザで開く（元のPPTXは書き換えない）。プロジェクトのフォルダ（`発表.pbranch`）を指定してもよい。ポート8765が使われていれば次の空き番号を使うので、複数の資料を同時に開ける。終了は Ctrl-C。
+
+個別のコマンドで行う場合: `pbranch init 発表.pbranch 発表.pptx`（作成）、`pbranch serve 発表.pbranch`（起動）。
 
 GUIでの操作:
 

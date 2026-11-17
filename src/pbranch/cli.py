@@ -1,5 +1,6 @@
 """pbranch コマンド。
 
+  pbranch open <deck.pptx | project.pbranch>             # これだけで開始: 無ければ作り、GUIを開く
   pbranch init <project> <deck.pptx> [--name NAME]
   pbranch status <project>
   pbranch layout <project>                              # ノードの自動配置
@@ -67,6 +68,28 @@ def print_diff(d: dict) -> None:
         print("配置の変更: %d枚" % d["moved_nodes"])
 
 
+def cmd_open(path: str, port: int, browser: bool) -> int:
+    from pathlib import Path
+
+    from .server import serve
+
+    src = Path(path).expanduser().resolve()
+    if src.is_dir():
+        project = src
+        Project(project)  # プロジェクトでなければ ProjectError
+    elif src.suffix.lower() == ".pptx" and src.is_file():
+        project = src.with_suffix(".pbranch")
+        if (project / "manifest.json").exists():
+            print("既存のプロジェクトを開きます: %s" % project)
+        else:
+            print("新しいプロジェクトを作ります: %s" % project)
+            cmd_status(Project.create(project, src))
+    else:
+        raise ProjectError("PPTXファイルか .pbranch フォルダを指定してください: %s" % src)
+    serve(str(project), port=port, open_browser=browser, find_port=True)
+    return 0
+
+
 def cmd_status(p: Project) -> None:
     print("%s  (%s)" % (p.manifest["name"], p.root))
     print("スライド %d枚 / ノード %d / Branch %d" % (len(p.slides), len(p.nodes), len(p.branches)))
@@ -122,6 +145,11 @@ def cmd_edit(p: Project, layer: str | None = None, branch: str | None = None) ->
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="pbranch")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    a = sub.add_parser("open", help="PPTXかプロジェクトを開く(無ければ作る)。GUIを起動してブラウザで開く")
+    a.add_argument("path", help="発表.pptx(隣に 発表.pbranch を作る/開く) か 発表.pbranch")
+    a.add_argument("--port", type=int, default=8765, help="使うポート(使われていれば次の空き番号)")
+    a.add_argument("--no-browser", action="store_true", help="ブラウザを開かない")
 
     a = sub.add_parser("init", help="PPTXからプロジェクトを作る")
     a.add_argument("project")
@@ -253,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
             p = Project.create(args.project, args.deck, args.name)
             cmd_status(p)
             return 0
+        if args.cmd == "open":
+            return cmd_open(args.path, args.port, not args.no_browser)
         if args.cmd == "serve":
             from .server import serve
 
