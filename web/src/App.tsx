@@ -154,7 +154,8 @@ export default function App() {
   }, [project?.manifest.updated, layerId]);
   const previewOf = (slideId: string | undefined) => {
     const key = slideId ? previews?.images[slideId] : undefined;
-    return key ? api.previewUrl(key) : null;
+    if (key) return api.previewUrl(key);
+    return slideId && previews?.failed?.includes(slideId) ? false : null;
   };
 
   // 選択中のBranchが消えたら先頭へ

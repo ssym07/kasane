@@ -59,8 +59,8 @@ export type SlideNodeData = {
   title: string;
   lines: string[];
   description: string;
-  /** サムネイル表示中なら画像のURL */
-  thumb?: string | null;
+  /** サムネイル表示中なら画像のURL(null: 準備中, false: Quick Look で描けなかった) */
+  thumb?: string | null | false;
   steps: Step[];
   inActive: boolean;
   activeColor: string | null;
@@ -96,7 +96,17 @@ export function SlideNode({ data, selected }: NodeProps<SlideFlowNode>) {
         <Steps steps={data.steps} />
       </div>
       {data.thumb !== undefined && (
-        <div className="thumb">{data.thumb ? <img src={data.thumb} alt="" draggable={false} /> : <span className="muted">画像を準備中…</span>}</div>
+        <div className="thumb">
+          {data.thumb ? (
+            <img src={data.thumb} alt="" draggable={false} />
+          ) : data.thumb === false ? (
+            <span className="muted" title="Quick Look がこのスライドを描けませんでした。スライドを編集すると作り直します">
+              画像を作れません
+            </span>
+          ) : (
+            <span className="muted">画像を準備中…</span>
+          )}
+        </div>
       )}
       <div className="slide-title">{data.title || "（無題）"}</div>
       {data.thumb === undefined && data.description && (

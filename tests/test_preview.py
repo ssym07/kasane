@@ -50,3 +50,64 @@ def test_previews_with_layer(tmp_path, deck):
     base, en = pv.status()["images"], pv.status(lid)["images"]
     sid0, sid1 = p.slides[0]["id"], p.slides[1]["id"]
     assert base[sid0] != en[sid0] and base[sid1] == en[sid1]  # 差分のあるスライドだけ別の画像
+
+
+def test_previews_isolate_and_remember_failures(tmp_path, deck, monkeypatch):
+    """まとめて作ると1枚が固まって全部失敗しても、1枚ずつ作り直して描けるものは救う。
+    描けなかったスライドは覚えておき、中身が変わるまで作り直さない。"""
+    from pathlib import Path
+
+    import pbranch.preview as pv_mod
+
+    p = Project.create(tmp_path / "p.pbranch", deck)
+    bad_slide = p.slides[1]["id"]
+    bad_key: list[str] = []
+    calls: list[int] = []
+
+    def fake_quicklook(files, out_dir, timeout):
+        calls.append(len(files))
+        if len(files) > 1:  # まとめて渡すと固まる(1枚も作れない)
+            return
+        f = Path(files[0])
+        if f.stem in bad_key:  # このスライドだけは描けない
+            return
+        (Path(out_dir) / (f.name + ".png")).write_bytes(b"png")
+
+    pv = Previews(p.root)
+    base = pv_mod.Package.open(p.base_path)
+    bad_key.append(pv_mod._key(pv_mod._single_slide(base, bad_slide)))
+    monkeypatch.setattr(pv_mod, "_quicklook", fake_quicklook)
+
+    pv.ensure(background=False)
+    st = pv.status()
+    assert st["failed"] == [bad_slide]
+    assert set(st["images"]) == {s["id"] for s in p.slides} - {bad_slide}
+    assert calls == [len(p.slides)] + [1] * len(p.slides)  # まとめて1回 → 1枚ずつ
+
+    # 中身が同じなら、描けなかったスライドも作り直さない
+    calls.clear()
+    pv._done.clear()
+    pv.ensure(background=False)
+    assert calls == [] and pv.status()["failed"] == [bad_slide]
+
+
+def test_preview_of_hidden_slide(tmp_path, deck):
+    """非表示スライドも描ける(Quick Look は非表示スライドを描かないので、プレビュー用の資料では表示にする)。"""
+    from pbranch.deck import slide_refs
+    from pbranch.opc import Package
+    from pbranch.preview import _single_slide
+
+    p = Project.create(tmp_path / "p.pbranch", deck)
+    base = Package.open(p.base_path)
+    ref = slide_refs(base)[1]
+    x = base.xml(ref.part)
+    x.set("show", "0")
+    base.set_xml(ref.part, x)
+    base.save(p.base_path)
+
+    one = _single_slide(Package.open(p.base_path), p.slides[1]["id"])
+    assert one.xml(slide_refs(one)[0].part).get("show") is None
+    pv = Previews(p.root)
+    pv.ensure(background=False)
+    st = pv.status()
+    assert st["failed"] == [] and set(st["images"]) == {s["id"] for s in p.slides}

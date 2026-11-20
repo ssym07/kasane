@@ -76,7 +76,14 @@ export type HistoryDiff = {
   layers: { added: string[]; removed: string[]; changed: { name: string; renamed_from: string | null; slides: string[] }[] };
 };
 
-export type PreviewStatus = { available: boolean; running: boolean; images: Record<string, string>; error: string | null };
+export type PreviewStatus = {
+  available: boolean;
+  running: boolean;
+  images: Record<string, string>;
+  /** Quick Look で描けなかったスライドID(中身が変わるまで作り直さない) */
+  failed?: string[];
+  error: string | null;
+};
 
 export type ScriptRow = {
   node: string | null;
