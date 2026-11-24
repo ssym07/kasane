@@ -315,6 +315,18 @@ def create_app(project_root: str | Path) -> FastAPI:
         finally:
             Path(tmp.name).unlink(missing_ok=True)
 
+    @app.middleware("http")
+    async def no_stale_gui(request, call_next):
+        """GUI(index.html)は毎回確認させる。Macアプリの WebKit がキャッシュした古い画面を出し続けないように。
+        assets/ はファイル名にハッシュが入るのでずっと使ってよい。"""
+        resp = await call_next(request)
+        path = request.url.path
+        if path.startswith("/assets/"):
+            resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        elif not path.startswith("/api/previews/img/"):
+            resp.headers.setdefault("Cache-Control", "no-cache")
+        return resp
+
     if WEB_DIST.exists():
         app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")
     return app
