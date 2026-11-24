@@ -8,6 +8,7 @@ IDの持ち方(FINDINGS.md 検証1):
 """
 from __future__ import annotations
 
+import re
 import secrets
 from dataclasses import dataclass, field
 
@@ -114,28 +115,40 @@ def write_tag(pkg: Package, part: str, rels, owner: etree._Element, name: str, v
 
 
 # ---------------------------------------------------------------------- clone
-def clone_slide(pkg: Package, part: str) -> str:
-    """スライドパートを複製する(ノートがあればノートも複製)。新しいパート名を返す。"""
-    new = pkg.unique_name("ppt/slides/slide%d.xml")
-    pkg.add_part(new, pkg.parts[part], pkg.content_type(part))
-    src_rels = pkg.rels(part)
+# 複製したスライドでも元と共有してよいパート(それ以外=タグ・ノート・グラフ・SmartArt・コメントなどはスライド専用なので複製する)
+_SHARED_KINDS = {"slideLayout", "slideMaster", "notesMaster", "theme", "image", "media", "video", "audio",
+                 "hyperlink", "slide"}
+
+
+def _copy_owned(pkg: Package, part: str, new: str, swap: dict[str, str]) -> None:
+    """part の rels を new 用に作る。専用パートは複製し(再帰)、swap にある参照先は付け替える。"""
     rels = pkg.rels(part)
     rels.source = new
-    for r in src_rels:
-        if r.type == RT_NOTES and not r.external:
-            notes = pkg.unique_name("ppt/notesSlides/notesSlide%d.xml")
-            pkg.add_part(notes, pkg.parts[r.target], pkg.content_type(r.target))
-            nrels = pkg.rels(r.target)
-            nrels.source = notes
-            for nr in list(nrels):
-                if nr.type == RT_SLIDE:
-                    nrels.retarget(nr.id, new)
-            pkg.set_rels(nrels)
-            rels.retarget(r.id, notes)
+    for r in list(rels):
+        if r.external or r.target not in pkg.parts:
+            continue
+        if r.target in swap:
+            rels.retarget(r.id, swap[r.target])
+        elif r.kind not in _SHARED_KINDS:
+            copy = pkg.unique_name(re.sub(r"\d*(\.[^./]+)$", r"%d\1", r.target.replace("%", "")))
+            pkg.add_part(copy, pkg.parts[r.target], pkg.content_type(r.target))
+            swap[r.target] = copy
+            _copy_owned(pkg, r.target, copy, swap)
+            rels.retarget(r.id, copy)
     # Rels の相対パス計算は source のディレクトリ基準なので、同じディレクトリなら Target はそのままでよい
     pkg.set_rels(rels)
-    return new
 
+
+def clone_slide(pkg: Package, part: str) -> str:
+    """スライドパートを複製する。新しいパート名を返す。
+
+    スライド専用のパート(ノート・タグ・グラフ・SmartArt・コメントなど)も複製する。
+    元と共有すると PowerPoint が「修復が必要」と判断する。画像・レイアウトなどは共有のまま。
+    """
+    new = pkg.unique_name("ppt/slides/slide%d.xml")
+    pkg.add_part(new, pkg.parts[part], pkg.content_type(part))
+    _copy_owned(pkg, part, new, {part: new})
+    return new
 
 
 # ---------------------------------------------------------------------- summary
