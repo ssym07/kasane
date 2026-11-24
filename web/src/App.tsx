@@ -3,7 +3,6 @@ import {
   Background,
   Controls,
   MarkerType,
-  MiniMap,
   ReactFlow,
   useNodesState,
   useReactFlow,
@@ -660,7 +659,6 @@ export default function App() {
           >
             <Background gap={24} />
             <Controls />
-            <MiniMap pannable zoomable />
           </ReactFlow>
           <div className="hint">ノード右端の点から別のノードへドラッグ → 選択中のBranchでその順に通る</div>
           <label className="thumb-toggle" title="カードにスライドの画像を表示します（Quick Look で作成）">
