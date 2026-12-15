@@ -128,11 +128,14 @@ def read_notes(pkg: Package, slide_part: str) -> str:
     return "\n".join(lines).strip("\n")
 
 
-def notes_by_slide(pkg: Package) -> dict[str, str]:
-    """スライドID -> ノートの本文(同じスライドが2回あれば最初)。"""
+def notes_by_slide(pkg: Package, ids: dict[str, str] | None = None) -> dict[str, str]:
+    """スライドID -> ノートの本文(同じスライドが2回あれば最初)。
+
+    ids: {sldId: スライドID}。PowerPointでのコピーにはタグも写るので、読み戻しではタグでなくこれで決める。
+    """
     out = {}
     for ref in slide_refs(pkg):
-        sid = read_tags(pkg, ref.part, pkg.xml(ref.part).find("p:cSld", NS)).get(TAG_SLIDE)
+        sid = ids.get(ref.sld_id) if ids is not None else read_tags(pkg, ref.part, pkg.xml(ref.part).find("p:cSld", NS)).get(TAG_SLIDE)
         if sid and sid not in out:
             out[sid] = read_notes(pkg, ref.part)
     return out

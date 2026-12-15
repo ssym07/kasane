@@ -688,6 +688,9 @@ class Project:
 
         - 既存スライドの修正はBaseに反映する。
         - PowerPointで追加・複製したスライドはBaseに加え、その位置でBranchに入れる。
+          複製にはスライドIDのタグも写るので、書き出したときの sldId のままのものを元、他を複製とする
+          (複製が元より前にあっても、他のBranchから貼ったものでも、元のスライドは書き換えない)。
+        - 同じスライドを2回通る経路で2回目の内容が1回目と違えば、2回目を別のスライドに分ける。
         - 並べ替えはBranchの順序に、削除はBranchから外すことに反映する(Baseからは消さない)。
         export_map: 書き出し時の [{"sldId", "node", "slide"}](export.json)。
         hints: {"slides": {編集ファイルのsldId: スライドID}, "shapes": {...}, "nodes": {スライドID: ノードID}}
@@ -706,19 +709,30 @@ class Project:
         exported = {m["sldId"]: m for m in export_map}
 
         from .deck import TAG_SLIDE, read_tags, write_tag
+        from .layer import same_slide
 
         # 1. 編集ファイルの各スライドが、どのスライド(または新規)か
-        entries, seen = [], set()
+        entries = []
         for ref in slide_refs(ed):
-            tag = h_slides.get(ref.sld_id) or read_tags(ed, ref.part, ed.xml(ref.part).find("p:cSld", NS)).get(TAG_SLIDE)
+            hinted = h_slides.get(ref.sld_id)
+            tag = hinted or read_tags(ed, ref.part, ed.xml(ref.part).find("p:cSld", NS)).get(TAG_SLIDE)
             exp = exported.get(ref.sld_id)
-            if tag in known and tag not in seen:
-                entries.append({"ref": ref, "kind": "known", "slide": tag})
-                seen.add(tag)
-            elif tag in seen and exp and exp["slide"] == tag:
-                entries.append({"ref": ref, "kind": "repeat", "slide": tag})  # 同じスライドを2回通す経路
-            else:
-                entries.append({"ref": ref, "kind": "new", "slide": None})
+            entries.append({"ref": ref, "kind": "new", "slide": None, "tag": tag if tag in known else None,
+                            "original": bool(hinted or (exp and exp["slide"] == tag))})
+        first: dict[str, dict] = {}  # スライドID -> 元とする出現
+        for e in entries:
+            if e["tag"] and e["original"]:
+                first.setdefault(e["tag"], e)
+        sent = {m["slide"] for m in export_map}
+        for e in entries:  # 書き出した出現が消えてコピーだけがある = 切り取って貼った(移動)
+            if e["tag"] in sent:
+                first.setdefault(e["tag"], e)
+        for e in entries:
+            top = first.get(e["tag"])
+            if top is e:
+                e.update(kind="known", slide=e["tag"])
+            elif top and e["original"] and same_slide(ed, top["ref"].part, e["ref"].part):
+                e.update(kind="repeat", slide=e["tag"])  # 同じスライドを2回通す経路
 
         # 2. Base に取り込む(既存は置き換え、新規は直前のスライドの後ろに挿入)
         imp = Importer(ed, base)
@@ -752,7 +766,7 @@ class Project:
                 base.set_xml(e["part"], root)
                 e["base_sld"] = insert_slide(base, e["part"], prev_sld)
                 prev_sld = e["base_sld"]
-            # repeat: 2回目以降の出現は取り込まない(1回目の内容が正)
+            # repeat: 2回目以降の出現は取り込まない(1回目と同じ内容)
 
         # 図形IDのヒントを Base 側の sldId に読み替える
         to_base = {e["ref"].sld_id: (e.get("base_sld") or known[e["slide"]]["sldId"]) for e in entries if e["kind"] != "repeat"}
@@ -796,10 +810,13 @@ class Project:
                 "removed_from_branch": [n for n in branch_nodes if n not in path],
                 "new_shapes": report.new_shapes,
                 "duplicated_shapes": report.duplicated_shapes,
-                "assigned_slides": {from_base[k]: v for k, v in report.assigned_slides.items() if k in from_base},
+                # 移動(切り取って貼った)スライドも覚え、次の保存までにコピーされても元を取り違えないようにする
+                "assigned_slides": {**{from_base[k]: v for k, v in report.assigned_slides.items() if k in from_base},
+                                    **{e["ref"].sld_id: e["slide"] for e in entries if e["kind"] == "known" and not e["original"]}},
                 "assigned_shapes": {"%s:%s" % (from_base[k.split(":")[0]], k.split(":")[1]): v
                                     for k, v in report.assigned_shapes.items() if k.split(":")[0] in from_base},
                 "assigned_nodes": assigned_nodes,
+                "slide_ids": {e["ref"].sld_id: e["slide"] for e in entries if e["kind"] != "repeat"},
             }
 
         snapshot = json.dumps([self.slides, self.nodes, self.branches])
@@ -894,7 +911,8 @@ class Project:
             x["shape_name"] = (s or {}).get("names", {}).get(x["shape"] or "", "")
         return {**meta, "changed_slides": sorted(data["slides"]), "counts": counts, "stale": stale}
 
-    def sync_layer(self, key: str, pptx: str | Path, hints: dict | None = None, scope: set[str] | None = None) -> dict:
+    def sync_layer(self, key: str, pptx: str | Path, hints: dict | None = None, scope: set[str] | None = None,
+                   exported: set[str] | None = None) -> dict:
         """PowerPointで編集したレイヤー(全スライド)を読み戻し、Baseとの図形単位の差分として保存する。"""
         from .layer import extract
 
@@ -903,7 +921,7 @@ class Project:
         for m in self.layers():
             for spec in self.layer_store.load(m["id"])["slides"].values():
                 used |= {o["own"] for o in spec["order"] if "own" in o}
-        report = extract(self.layer_store, meta["id"], Package.open(self.base_path), Package.open(pptx), used, hints, scope)
+        report = extract(self.layer_store, meta["id"], Package.open(self.base_path), Package.open(pptx), used, hints, scope, exported)
         self.save()  # 更新時刻を進めてGUIに知らせる
         return report
 
@@ -987,17 +1005,19 @@ class Project:
         sc.save()
         return n
 
-    def sync_notes(self, pptx: str | Path, sent: dict, branch: str | None, layer_id: str | None) -> int:
+    def sync_notes(self, pptx: str | Path, sent: dict, branch: str | None, layer_id: str | None,
+                   ids: dict[str, str] | None = None) -> int:
         """PowerPointで直したノートを原稿に書き戻す。sent は書き出し時の原稿(apply_to_package の返り値)。
 
         書き出した原稿と違うノートだけを書き戻し、sent も更新する。返り値: 書き戻したスライド数。
+        ids: {編集ファイルの sldId: スライドID}(コピーしたスライドのノートを元のスライドに書かないため)。
         """
         from .scripts import notes_by_slide, writeback_key
 
         known = {s["id"] for s in self.slides}
         sc = self.scripts()
         n = 0
-        for sid, text in notes_by_slide(Package.open(pptx)).items():
+        for sid, text in notes_by_slide(Package.open(pptx), ids).items():
             if sid not in known:
                 continue
             prev = sent.get(sid, {})

@@ -122,12 +122,16 @@ class EditSession:
             p = Project(self.root)
             if st.get("layer"):
                 report = p.sync_layer(st["layer"], st["file"], st["hints"]["shapes"],
-                                      scope={m["slide"] for m in st.get("export_map", [])} if st.get("branch") else None)
+                                      scope={m["slide"] for m in st.get("export_map", [])} if st.get("branch") else None,
+                                      exported={m["sldId"] for m in st.get("export_map", [])})
+                ids = {m["sldId"]: m["slide"] for m in st.get("export_map", [])}
             elif st.get("branch"):
                 report = p.sync_branch(st["branch"], st["file"], st["export_map"], st["hints"])
                 st["hints"].setdefault("nodes", {}).update(report.pop("assigned_nodes", {}))
+                ids = report.pop("slide_ids")
             else:
                 report = p.sync_base(st["file"], allow_delete=allow_delete, hints=st["hints"])
+                ids = {s["sldId"]: s["id"] for s in p.slides}
         except Exception as e:  # 保存途中の壊れたZIPなども含め、セッションは止めずに知らせる
             st["error"] = str(e)
             st["needs_confirm"] = "消えます" in str(e)
@@ -136,7 +140,7 @@ class EditSession:
         # ノート欄の原稿の書き戻し(スライドの取り込みが済んでから)
         try:
             sent = st.setdefault("scripts_sent", self._sent_from_export(st))
-            report["notes_updated"] = p.sync_notes(st["file"], sent, st.get("branch"), st.get("layer"))
+            report["notes_updated"] = p.sync_notes(st["file"], sent, st.get("branch"), st.get("layer"), ids)
         except Exception as e:
             report["notes_error"] = str(e)
         st["hints"]["slides"].update(report.pop("assigned_slides", {}))

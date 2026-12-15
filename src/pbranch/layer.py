@@ -126,6 +126,22 @@ def _frame(pkg: Package, rels: Rels, root: etree._Element, slides) -> bytes:
     return normalize(pkg, rels, f, slides)
 
 
+def same_slide(pkg: Package, a: str, b: str) -> bool:
+    """2つのスライドパートの見た目・動き・ノートが同じか(IDの埋め込みや保存時の揺れは無視する)。"""
+    from .scripts import read_notes
+
+    slides = slide_of_part(pkg)
+
+    def content(part):
+        root, rels = copy.deepcopy(pkg.xml(part)), pkg.rels(part)
+        for e in list(root.iter("{*}creationId", "{*}modId")):  # PowerPointがスライドごとに振り直す番号
+            e.getparent().remove(e)
+        return (_frame(pkg, rels, root, slides), [normalize(pkg, rels, el, slides) for el, _, _ in top_shapes(root)],
+                read_notes(pkg, part).strip())
+
+    return content(a) == content(b)
+
+
 def _shape_tag(pkg: Package, part: str, nvpr) -> str | None:
     return read_tags(pkg, part, nvpr).get(TAG_SHAPE) if nvpr is not None else None
 
@@ -196,11 +212,12 @@ class LayerStore:
 
 # ---------------------------------------------------------------------- 抽出(読み戻し)
 def extract(store: LayerStore, lid: str, base: Package, edited: Package, used_ids: set[str],
-            hints: dict | None = None, scope: set[str] | None = None) -> dict:
+            hints: dict | None = None, scope: set[str] | None = None, exported: set[str] | None = None) -> dict:
     """PowerPointで編集した(レイヤー適用済みの)全スライド資料と Base を比べ、レイヤーの内容を作り直す。
 
     hints: {"sldId:cNvPrId": 図形ID}。前回の読み戻しで追加図形に振ったID(開いたまま保存した場合用)。
     scope: Branchの経路だけを編集した場合の、書き出したスライドID。範囲外のスライドはレイヤーの内容をそのまま保つ。
+    exported: 書き出したスライドの sldId。これに無い sldId はPowerPointでのコピー。
     返り値: 結果の要約。"assigned_shapes" に今回振ったIDを返す。
     """
     hints = hints or {}
@@ -213,14 +230,15 @@ def extract(store: LayerStore, lid: str, base: Package, edited: Package, used_id
     warn = report["warnings"].append
 
     seen: set[str] = set()
-    for ref in slide_refs(edited):
+    # 書き出しでは元のスライドの sldId は Base と同じ。コピー(タグも写る)が前にあっても、元を先に見る
+    for ref in sorted(slide_refs(edited), key=lambda r: getattr(bs.get(e_slides.get(r.part), {}).get("ref"), "sld_id", None) != r.sld_id):
         root = edited.xml(ref.part)
         sid = e_slides.get(ref.part)
         if sid is None or sid not in bs:
             warn("追加されたスライドは取り込みません（スライドの追加はBaseで行ってください）")
             continue
         if sid in seen:
-            if scope is None:  # Branchの書き出しでは同じスライドを2回通すことがある
+            if ref.sld_id not in (exported or ()):  # Branchの書き出しでは同じスライドを2回通すことがある
                 warn("複製されたスライドは取り込みません（スライドの複製はBaseで行ってください）")
             continue
         seen.add(sid)
